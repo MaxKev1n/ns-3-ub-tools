@@ -127,6 +127,10 @@ python3 scratch/run_structured_topo_case.py \
 Both modes feed the same existing `GetOutPort()` selector. HASH, round-robin, adaptive routing,
 packet spray, and the one-detour rule are unchanged.
 
+Prepared protocol versions 1-3 remain runnable without `compressed_routing.bin`; C++ uses the
+table/rules embedded in `structured_topology.txt`. Newly prepared version 4 cases enforce the
+selected runtime artifact and reject a missing or mismatched binary.
+
 With the default `nx.all_shortest_paths`, a fully verified safe composition uses topology rules:
 physical node IDs are mapped to structure coordinates or switch groups, and the runtime derives legal
 next-hop ports from those rules plus the authoritative physical links. No destination lookup is

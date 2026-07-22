@@ -345,9 +345,15 @@ def build_compressed_routing_artifact(network,
     classes = [((), ())]
     class_ids = {classes[0]: 0}
 
-    def intern(candidates):
+    def intern(candidates, context):
         # Every compiler source already returns sorted, unique physical ports.
         normalized = (tuple(candidates[0]), tuple(candidates[1]))
+        overlap = set(normalized[0]) & set(normalized[1])
+        if overlap:
+            raise ValueError(
+                "compressed routing cannot assign physical ports to both shortest "
+                f"and non-shortest candidates for {context}: {sorted(overlap)}"
+            )
         if not normalized[0] and not normalized[1]:
             return 0
         class_id = class_ids.get(normalized)
@@ -369,7 +375,7 @@ def build_compressed_routing_artifact(network,
         current, destination, destination_port = lookup
         port_routes.set(
             current * len(endpoints) + endpoint_index[(destination, destination_port)],
-            intern(candidates),
+            intern(candidates, f"route lookup {lookup}"),
         )
         route_lookup_count += 1
 
@@ -432,7 +438,10 @@ def build_compressed_routing_artifact(network,
             if shortest or non_shortest:
                 node_routes.set(
                     current * len(destinations) + destination_index[destination],
-                    intern((tuple(sorted(shortest)), tuple(sorted(non_shortest)))),
+                    intern(
+                        (tuple(sorted(shortest)), tuple(sorted(non_shortest))),
+                        f"node-primary lookup ({current}, {destination})",
+                    ),
                 )
 
     row_by_node = tuple(range(node_count))

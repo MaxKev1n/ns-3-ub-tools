@@ -20,6 +20,7 @@ from compressed_routing import (
     build_compressed_routing_artifact,
     read_compressed_routing_artifact,
 )
+from route_split import CompiledRouteConfig
 from prepare_structured_case import main as prepare_main
 from structured_case import (
     compile_structured_routes,
@@ -232,6 +233,37 @@ class StructuredCaseTest(unittest.TestCase):
             self.routing_lookup_signature(graph, fast.data),
             self.routing_lookup_signature(graph, interpreted.data),
         )
+
+    def test_rejects_ambiguous_node_primary_candidate_classification(self):
+        graph = NetworkSimulationGraph()
+        for node_id in range(4):
+            graph.add_netisim_host(node_id)
+        graph.add_netisim_edge(0, 1)
+        graph.add_netisim_edge(0, 2)
+        graph.add_netisim_edge(1, 3)
+        graph.add_netisim_edge(2, 3)
+        graph.build_graph_config()
+
+        config = CompiledRouteConfig(
+            port_groups=(),
+            routing_rules=(),
+            routing_range_rules=(),
+            topology_rules=(),
+            table_lookups={
+                (0, 3, 0): {0: 1, 1: 2},
+                (0, 3, 1): {0: 2, 1: 1},
+            },
+            mode="table",
+            rule_coverage=0.0,
+            rule_lookup_count=0,
+            baseline_lookup_count=2,
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"both shortest and non-shortest candidates for node-primary lookup \(0, 3\)",
+        ):
+            build_compressed_routing_artifact(graph, config, "0" * 64)
 
     def test_route_verification_is_explicit_and_recorded(self):
         with tempfile.TemporaryDirectory() as directory:
