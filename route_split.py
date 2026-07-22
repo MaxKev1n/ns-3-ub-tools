@@ -148,6 +148,18 @@ def split_route_lookups(baseline: Mapping[RouteLookup, PortMetrics],
         else:
             table_lookups[lookup] = dict(baseline_metrics)
 
+    # Primary-address fallback aggregates every physical port on a destination node. Keep all
+    # sibling ports in one representation so a rule lookup never needs candidates owned by the
+    # compressed table, and a primary rule cannot shadow a more specific table lookup.
+    table_owned_pairs = {
+        (current_node, destination_node)
+        for current_node, destination_node, _ in table_lookups
+    }
+    for lookup in tuple(rule_lookups):
+        if lookup[:2] in table_owned_pairs:
+            del rule_lookups[lookup]
+            table_lookups[lookup] = dict(baseline[lookup])
+
     return RouteSplit(
         rule_lookups=rule_lookups,
         table_lookups=table_lookups,

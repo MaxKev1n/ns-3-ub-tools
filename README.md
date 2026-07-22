@@ -98,18 +98,34 @@ python3 scratch/ns-3-ub-tools/prepare_structured_case.py \
   --case-path path/to/case
 ```
 
-The command writes `structured_topology.txt` and `structured_summary.json` and then exits. The case
+The command writes `structured_topology.txt`, `compressed_routing.bin`, and
+`structured_summary.json` and then exits. The case
 directory also supplies `network_attribute.txt`, `traffic.csv`, and an optional
 `transport_channel.csv`. Its `node.csv`, `topology.csv`, and `routing_table.csv` are not read in this
-mode. The default `mixed` mode uses verified rules where possible and table entries everywhere else.
-Use `--routing-mode=table` for the existing full-table behavior or `--routing-mode=rule` to require
-complete rule coverage.
+mode. `--route-generation=full|structured|mixed` selects how the offline compiler obtains route
+candidates. The default `mixed` strategy uses verified structure where possible and derives the
+remaining candidates from the physical graph. `full` derives every candidate from the graph for
+compatibility and validation. `structured` requires complete verified structure coverage. The old
+`--routing-mode=table|rule|mixed` spelling remains accepted as a hidden compatibility alias.
 
 Run the prepared directory independently:
 
 ```bash
-python3 scratch/run_structured_topo_case.py --case-path path/to/case
+python3 scratch/run_structured_topo_case.py \
+  --case-path path/to/case \
+  --route-runtime-mode compressed-table-lookup
 ```
+
+`--route-runtime-mode` selects only how C++ obtains an already-defined candidate set:
+
+- `compressed-table-lookup` loads `compressed_routing.bin` and performs a direct indexed lookup. It
+  is the default and works with every route-generation strategy.
+- `structured-rule-compute` evaluates the verified rules in `structured_topology.txt` at runtime. It
+  avoids the complete route matrix, but requires a `structured` or `mixed` prepared case with usable
+  rules.
+
+Both modes feed the same existing `GetOutPort()` selector. HASH, round-robin, adaptive routing,
+packet spray, and the one-detour rule are unchanged.
 
 With the default `nx.all_shortest_paths`, a fully verified safe composition uses topology rules:
 physical node IDs are mapped to structure coordinates or switch groups, and the runtime derives legal
@@ -120,7 +136,9 @@ table entries only where required. It never enumerates all shortest paths or bui
 validation table. Passing `--path-finder` (or `path_finding_algo=`) defines custom routing semantics,
 so that path keeps complete baseline verification and content caching.
 
-The compiler uses a content-addressed cache. Add `--no-cache` to force analysis, or
+Normal preparation does not build a second complete route baseline for validation. Add
+`--verify-routes` to perform that exhaustive comparison. The compiler uses a content-addressed
+cache. Add `--no-cache` to force analysis, or
 `--export-csv=path/to/output` to write the exact installed nodes, links, table entries, port groups,
 exact/range rules, and any declarative group-to-node mapping as diagnostic CSV files. Export is never
 read back by the runner.

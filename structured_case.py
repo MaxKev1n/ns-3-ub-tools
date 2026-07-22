@@ -11,18 +11,28 @@ from pathlib import Path
 
 import networkx as nx
 
+from compressed_routing import (
+    build_compressed_routing_artifact,
+    read_compressed_routing_artifact,
+)
 from route_split import (
     CompiledPortGroup,
     CompiledRouteConfig,
     CompiledRoutingRangeRule,
     CompiledRoutingRule,
+    build_route_lookups,
+    build_shortest_route_lookups_for_destination,
     group_route_candidates,
+    is_default_shortest_path_finder,
 )
 from topology_routing import CompiledTopologyNode, CompiledTopologyRule
 
 
-PROTOCOL_VERSION = 3
-COMPILER_VERSION = 6
+PROTOCOL_VERSION = 4
+COMPILER_VERSION = 8
+
+_ROUTE_GENERATIONS = {"full", "structured", "mixed"}
+_LEGACY_ROUTING_MODES = {"table": "full", "rule": "structured", "mixed": "mixed"}
 
 
 @dataclass(frozen=True)
@@ -30,12 +40,14 @@ class StructuredCompileResult:
     config: CompiledRouteConfig
     cache_key: str
     cache_hit: bool
+    route_generation: str
 
 
 @dataclass(frozen=True)
 class PreparedStructuredCase:
     case_path: Path
     topology_path: Path
+    compressed_routing_path: Path
     summary_path: Path
     compile_result: StructuredCompileResult
 
@@ -120,11 +132,11 @@ def _canonical_topology(network):
     return {"nodes": nodes, "links": links}
 
 
-def _cache_key(network, routing_mode, path_finding_algo):
+def _cache_key(network, route_generation, path_finding_algo):
     value = {
         "compilerVersion": COMPILER_VERSION,
         "networkxVersion": nx.__version__,
-        "routingMode": routing_mode,
+        "routeGeneration": route_generation,
         "pathFinder": _path_finder_fingerprint(path_finding_algo),
         "topology": _canonical_topology(network),
     }
@@ -280,31 +292,49 @@ def _write_cache(path, cache_key, config):
     os.replace(temporary_path, path)
 
 
+def _resolve_route_generation(route_generation, routing_mode):
+    if routing_mode is not None:
+        legacy_generation = _LEGACY_ROUTING_MODES.get(routing_mode)
+        if legacy_generation is None:
+            raise ValueError("routing_mode must be one of: table, rule, mixed")
+        if route_generation != "mixed" and route_generation != legacy_generation:
+            raise ValueError("route_generation and routing_mode select different strategies")
+        route_generation = legacy_generation
+    if route_generation not in _ROUTE_GENERATIONS:
+        raise ValueError("route_generation must be one of: full, structured, mixed")
+    return route_generation
+
+
 def compile_structured_routes(network,
-                              routing_mode="mixed",
+                              route_generation="mixed",
                               path_finding_algo=nx.all_shortest_paths,
                               use_cache=True,
-                              cache_dir=None):
-    if routing_mode not in {"table", "rule", "mixed"}:
-        raise ValueError("routing_mode must be one of: table, rule, mixed")
+                              cache_dir=None,
+                              routing_mode=None):
+    route_generation = _resolve_route_generation(route_generation, routing_mode)
+    internal_mode = {
+        "full": "table",
+        "structured": "rule",
+        "mixed": "mixed",
+    }[route_generation]
     if network.next_hop_ports == []:
         network.build_graph_config()
 
-    cache_key = _cache_key(network, routing_mode, path_finding_algo)
+    cache_key = _cache_key(network, route_generation, path_finding_algo)
     cache_path = Path(cache_dir or default_cache_dir()) / f"{cache_key}.json"
     if use_cache:
         cached = _read_cache(cache_path, cache_key)
         if cached is not None:
-            return StructuredCompileResult(cached, cache_key, True)
+            return StructuredCompileResult(cached, cache_key, True, route_generation)
 
     config = network.gen_structured_route_config(
-        routing_mode=routing_mode,
+        routing_mode=internal_mode,
         write_file=False,
         path_finding_algo=path_finding_algo,
     )
     if use_cache:
         _write_cache(cache_path, cache_key, config)
-    return StructuredCompileResult(config, cache_key, False)
+    return StructuredCompileResult(config, cache_key, False, route_generation)
 
 
 def _counted(values):
@@ -312,7 +342,17 @@ def _counted(values):
     return " ".join([str(len(values)), *(str(value) for value in values)])
 
 
-def write_structured_config(network, config, output):
+def write_structured_config(network,
+                            config,
+                            output,
+                            routing_fingerprint=None,
+                            include_table_routes=True):
+    if (routing_fingerprint is None or len(routing_fingerprint) != 64 or
+            any(character not in "0123456789abcdefABCDEF"
+                for character in routing_fingerprint)):
+        raise ValueError(
+            "routing_fingerprint must be a 64-character hexadecimal SHA-256 digest"
+        )
     topology = network.get_physical_topology()
     port_counts = {
         node_id: int(network.port_list[node_id][1])
@@ -339,10 +379,12 @@ def write_structured_config(network, config, output):
             f"{link.bandwidth} {link.delay}"
         )
 
-    write_line(f"TABLE {len(config.table_lookups)}")
-    for (current, destination, destination_port), port_metrics in sorted(
-        config.table_lookups.items()
-    ):
+    if routing_fingerprint is not None:
+        write_line(f"ROUTING_FINGERPRINT {routing_fingerprint}")
+
+    table_lookups = config.table_lookups if include_table_routes else {}
+    write_line(f"TABLE {len(table_lookups)}")
+    for (current, destination, destination_port), port_metrics in sorted(table_lookups.items()):
         candidates = group_route_candidates(port_metrics)
         if candidates is None:
             raise ValueError("compiled table lookup must contain at least one output port")
@@ -385,19 +427,29 @@ def write_structured_config(network, config, output):
     write_line("END")
 
 
-def serialize_structured_config(network, config):
+def serialize_structured_config(network,
+                                config,
+                                routing_fingerprint=None,
+                                include_table_routes=True):
     output = io.StringIO()
-    write_structured_config(network, config, output)
+    write_structured_config(
+        network,
+        config,
+        output,
+        routing_fingerprint=routing_fingerprint,
+        include_table_routes=include_table_routes,
+    )
     return output.getvalue()
 
 
-def _summary_data(compile_result):
+def _summary_data(compile_result, artifact=None):
     config = compile_result.config
-    return {
+    data = {
         "cacheKey": compile_result.cache_key,
         "cacheHit": compile_result.cache_hit,
         "compilerVersion": COMPILER_VERSION,
         "protocolVersion": PROTOCOL_VERSION,
+        "routeGeneration": compile_result.route_generation,
         "effectiveRoutingMode": config.mode,
         "ruleCoverage": config.rule_coverage,
         "tableLookupCount": len(config.table_lookups),
@@ -408,6 +460,21 @@ def _summary_data(compile_result):
         "baselineLookupCount": config.baseline_lookup_count,
         "portGroupCount": len(config.port_groups),
     }
+    if artifact is not None:
+        data["compressedRouting"] = {
+            "file": "compressed_routing.bin",
+            "formatMajor": 1,
+            "formatMinor": 0,
+            "bytes": len(artifact.data),
+            "routeLookupCount": artifact.route_lookup_count,
+            "routeClassCount": artifact.route_class_count,
+            "rowCount": artifact.row_count,
+            "destinationCount": artifact.destination_count,
+            "endpointCount": artifact.endpoint_count,
+            "portClassIdWidthBits": artifact.port_id_width_bits,
+            "nodeClassIdWidthBits": artifact.node_id_width_bits,
+        }
+    return data
 
 
 def _write_json_atomic(path, data):
@@ -425,23 +492,111 @@ def _write_json_atomic(path, data):
     os.replace(temporary_path, path)
 
 
+def verify_compressed_routing(network, artifact, fingerprint, path_finding_algo):
+    index = read_compressed_routing_artifact(artifact.data, fingerprint)
+    topology = network.get_physical_topology()
+    destination_ports = {int(node_id): set() for node_id in network.host_ids}
+    for link in topology.links:
+        if link.left_node in destination_ports:
+            destination_ports[link.left_node].add(int(link.left_port))
+        if link.right_node in destination_ports:
+            destination_ports[link.right_node].add(int(link.right_port))
+
+    complete_baseline = None
+    if not is_default_shortest_path_finder(path_finding_algo):
+        complete_baseline = build_route_lookups(
+            network,
+            path_finding_algo=path_finding_algo,
+        )
+
+    lookup_count = 0
+    node_lookup_count = 0
+    mismatches = []
+    for destination, ports in sorted(destination_ports.items()):
+        if complete_baseline is None:
+            baseline = build_shortest_route_lookups_for_destination(network, destination)
+        else:
+            baseline = {
+                lookup: metrics
+                for lookup, metrics in complete_baseline.items()
+                if lookup[1] == destination
+            }
+        for current in sorted(network.nodes):
+            node_shortest = set()
+            node_non_shortest = set()
+            for destination_port in sorted(ports):
+                lookup = (current, destination, destination_port)
+                grouped = group_route_candidates(baseline.get(lookup, {}))
+                expected = None if grouped is None else (
+                    tuple(grouped.shortest_ports),
+                    tuple(grouped.non_shortest_ports),
+                )
+                actual = index.lookup(*lookup)
+                if actual != expected and len(mismatches) < 10:
+                    mismatches.append((lookup, expected, actual))
+                if expected is not None:
+                    lookup_count += 1
+                    node_shortest.update(expected[0])
+                    node_non_shortest.update(expected[1])
+            expected_node = None
+            if node_shortest or node_non_shortest:
+                expected_node = (
+                    tuple(sorted(node_shortest)),
+                    tuple(sorted(node_non_shortest)),
+                )
+                node_lookup_count += 1
+            actual_node = index.lookup(current, destination)
+            if actual_node != expected_node and len(mismatches) < 10:
+                mismatches.append(((current, destination, None), expected_node, actual_node))
+    if mismatches:
+        raise ValueError(f"compressed routing verification failed: {mismatches}")
+    if lookup_count != artifact.route_lookup_count:
+        raise ValueError(
+            "compressed routing verification count differs from the artifact: "
+            f"{lookup_count} != {artifact.route_lookup_count}"
+        )
+    return {
+        "routeLookupCount": lookup_count,
+        "nodeLookupCount": node_lookup_count,
+        "mismatchCount": 0,
+    }
+
+
 def prepare_structured_case(network,
                             case_path,
-                            routing_mode="mixed",
+                            route_generation="mixed",
                             path_finding_algo=nx.all_shortest_paths,
                             use_cache=True,
                             cache_dir=None,
-                            export_dir=None):
+                            export_dir=None,
+                            routing_mode=None,
+                            verify_routes=False):
     compile_result = compile_structured_routes(
         network,
-        routing_mode=routing_mode,
+        route_generation=route_generation,
         path_finding_algo=path_finding_algo,
         use_cache=use_cache,
         cache_dir=cache_dir,
+        routing_mode=routing_mode,
     )
+    artifact = build_compressed_routing_artifact(
+        network,
+        compile_result.config,
+        compile_result.cache_key,
+        use_shortest_dag_fast_path=is_default_shortest_path_finder(path_finding_algo),
+    )
+    verification = None
+    if verify_routes:
+        verification = verify_compressed_routing(
+            network,
+            artifact,
+            compile_result.cache_key,
+            path_finding_algo,
+        )
     case = Path(case_path).expanduser().resolve()
     case.mkdir(parents=True, exist_ok=True)
     topology_path = case / "structured_topology.txt"
+    compressed_routing_path = case / "compressed_routing.bin"
     summary_path = case / "structured_summary.json"
 
     with tempfile.NamedTemporaryFile(
@@ -451,15 +606,39 @@ def prepare_structured_case(network,
         prefix=f".{topology_path.name}.",
         delete=False,
     ) as file:
-        write_structured_config(network, compile_result.config, file)
+        write_structured_config(
+            network,
+            compile_result.config,
+            file,
+            routing_fingerprint=compile_result.cache_key,
+            include_table_routes=compile_result.route_generation != "full",
+        )
         temporary_path = Path(file.name)
     os.replace(temporary_path, topology_path)
-    _write_json_atomic(summary_path, _summary_data(compile_result))
+    with tempfile.NamedTemporaryFile(
+        mode="wb",
+        dir=case,
+        prefix=f".{compressed_routing_path.name}.",
+        delete=False,
+    ) as file:
+        file.write(artifact.data)
+        temporary_path = Path(file.name)
+    os.replace(temporary_path, compressed_routing_path)
+    summary = _summary_data(compile_result, artifact)
+    if verification is not None:
+        summary["verification"] = verification
+    _write_json_atomic(summary_path, summary)
 
     if export_dir is not None:
         export_structured_config(network, compile_result, export_dir)
 
-    return PreparedStructuredCase(case, topology_path, summary_path, compile_result)
+    return PreparedStructuredCase(
+        case,
+        topology_path,
+        compressed_routing_path,
+        summary_path,
+        compile_result,
+    )
 
 
 def export_structured_config(network, compile_result, output_dir):

@@ -43,15 +43,26 @@ def _parse_args(argv):
         help="Python builder in path.py:function format, or a .json/.yaml topology file",
     )
     parser.add_argument("--case-path", required=True, help="Simulation case directory to prepare")
-    parser.add_argument(
+    generation = parser.add_mutually_exclusive_group()
+    generation.add_argument(
+        "--route-generation",
+        choices=("full", "structured", "mixed"),
+        default="mixed",
+        help="Offline route generation strategy (default: mixed)",
+    )
+    generation.add_argument(
         "--routing-mode",
         choices=("table", "rule", "mixed"),
-        default="mixed",
-        help="Routing representation to compile (default: mixed)",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("--path-finder", help="Optional route function in path.py:function format")
     parser.add_argument("--cache-dir", help="Override the content-addressed route cache")
     parser.add_argument("--no-cache", action="store_true", help="Disable the route cache")
+    parser.add_argument(
+        "--verify-routes",
+        action="store_true",
+        help="Exhaustively compare the prepared candidates with the full routing baseline",
+    )
     parser.add_argument(
         "--export-csv",
         metavar="DIRECTORY",
@@ -75,11 +86,14 @@ def main(argv=None):
             )
 
         options = {
-            "routing_mode": args.routing_mode,
+            "route_generation": args.route_generation,
             "use_cache": not args.no_cache,
             "cache_dir": args.cache_dir,
             "export_dir": args.export_csv,
+            "verify_routes": args.verify_routes,
         }
+        if args.routing_mode is not None:
+            options["routing_mode"] = args.routing_mode
         if args.path_finder:
             options["path_finding_algo"] = _load_function(args.path_finder, "path finder")
         prepared = graph.prepare_structured_case(args.case_path, **options)
@@ -87,7 +101,8 @@ def main(argv=None):
         rule_lookups = "not-expanded" if config.topology_rules else str(config.rule_lookup_count)
         cache_state = "hit" if prepared.compile_result.cache_hit else "miss"
         print(
-            f"[structured] prepared={prepared.case_path}, routing={config.mode}, "
+            f"[structured] prepared={prepared.case_path}, "
+            f"generation={prepared.compile_result.route_generation}, routing={config.mode}, "
             f"coverage={config.rule_coverage:.1%}, "
             f"rules={len(config.routing_rules) + len(config.routing_range_rules)}, "
             f"topology-rules={len(config.topology_rules)}, rule-lookups={rule_lookups}, "

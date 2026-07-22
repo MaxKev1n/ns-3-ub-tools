@@ -61,7 +61,7 @@ class RouteSplitTest(unittest.TestCase):
         self.assertEqual(split.rule_lookups, {})
         self.assertEqual(split.table_lookups, baseline)
 
-    def test_owns_destination_ports_independently(self):
+    def test_keeps_all_destination_ports_in_one_representation(self):
         first_port = (5, 9, 2)
         second_port = (5, 9, 3)
         baseline = {
@@ -75,14 +75,13 @@ class RouteSplitTest(unittest.TestCase):
 
         split = split_route_lookups(baseline, rule_candidates)
 
-        self.assertEqual(split.mode, "mixed")
-        self.assertEqual(set(split.rule_lookups), {first_port})
-        self.assertEqual(set(split.table_lookups), {second_port})
+        self.assertEqual(split.mode, "table")
+        self.assertEqual(split.rule_lookups, {})
+        self.assertEqual(set(split.table_lookups), {first_port, second_port})
 
         compiled = compile_route_config(split)
-        self.assertEqual(len(compiled.routing_rules), 1)
-        self.assertEqual(len(compiled.port_groups), 1)
-        self.assertEqual(compiled.port_groups[0].ports, (1, 2))
+        self.assertEqual(len(compiled.routing_rules), 0)
+        self.assertEqual(len(compiled.port_groups), 0)
 
     def test_exact_rule_overrides_a_default_range(self):
         default = RouteCandidates((1, 2), (3,))
