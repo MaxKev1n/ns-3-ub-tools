@@ -10,6 +10,19 @@ import networkx as nx
 from tqdm import tqdm
 from typing import List
 
+from physical_topology import build_physical_topology
+from route_split import (
+    build_direct_shortest_route_config,
+    build_route_lookups,
+    build_rule_route_lookups,
+    build_topology_route_config,
+    compile_route_config,
+    is_default_shortest_path_finder,
+    split_route_lookups,
+)
+from topology_recognition import discover_topology_structures
+from topology_structure import verify_topology_structures
+
 
 def _process_path_chunk(graph, path_finding_algo, node_pairs):
     # 子进程中串行处理一段节点对，避免 IO 干扰
@@ -48,6 +61,7 @@ def _process_sparse_route_chunk(node_pairs):
 
 VALID_BANDWIDTH_UNIT = {"bps", "Kbps", "Mbps", "Gbps", "Tbps"}
 VALID_TIME_UNIT = {"ns", "us", "ms", "s"}
+_UNSET = object()
 
 def parse_id_range(value):
     value = str(value).strip()
@@ -227,17 +241,60 @@ class NetworkSimulationGraph(nx.Graph):
 
         # 路由表: route_table_2port[node_id][dst_id] = set((out_port, metric, dst_port))
         self.route_table_2port = None
+        self.physical_topology = None
 
-    # 基础节点/边 API（forward_delay 等属性原样保留，不做单位转换）
-    def add_netisim_host(self, node_id, forward_delay="1ns", **attr):
+    @staticmethod
+    def _resolve_node_delays(forward_delay, allocation_delay):
+        if forward_delay is _UNSET and allocation_delay is _UNSET:
+            return "1ns", "0ns"
+        if allocation_delay is _UNSET:
+            # Existing callers used forward_delay for the legacy four-column CSV field,
+            # which the simulator interprets as allocationDelay.
+            return forward_delay, "0ns"
+        if forward_delay is _UNSET:
+            return allocation_delay, "0ns"
+        return allocation_delay, forward_delay
+
+    # 基础节点/边 API（时延属性保留带单位字符串，不做单位转换）
+    def add_netisim_host(self,
+                         node_id,
+                         forward_delay=_UNSET,
+                         allocation_delay=_UNSET,
+                         **attr):
         self.host_ids.append(node_id)
+        allocation_delay, forward_delay = self._resolve_node_delays(
+            forward_delay,
+            allocation_delay,
+        )
+        validate_with_unit("allocation_delay", allocation_delay, VALID_TIME_UNIT, "1ns")
         validate_with_unit("forward_delay", forward_delay, VALID_TIME_UNIT, "1ns")
-        return super().add_node(node_id, type="host", forward_delay=forward_delay, **attr)
+        return super().add_node(
+            node_id,
+            type="host",
+            allocation_delay=allocation_delay,
+            forward_delay=forward_delay,
+            **attr,
+        )
 
-    def add_netisim_node(self, node_id, forward_delay="1ns", **attr):
+    def add_netisim_node(self,
+                         node_id,
+                         forward_delay=_UNSET,
+                         allocation_delay=_UNSET,
+                         **attr):
         self.node_ids.append(node_id)
+        allocation_delay, forward_delay = self._resolve_node_delays(
+            forward_delay,
+            allocation_delay,
+        )
+        validate_with_unit("allocation_delay", allocation_delay, VALID_TIME_UNIT, "1ns")
         validate_with_unit("forward_delay", forward_delay, VALID_TIME_UNIT, "1ns")
-        return super().add_node(node_id, type="node", forward_delay=forward_delay, **attr)
+        return super().add_node(
+            node_id,
+            type="node",
+            allocation_delay=allocation_delay,
+            forward_delay=forward_delay,
+            **attr,
+        )
 
     def add_netisim_edge(self, u, v, bandwidth="200Gbps", delay="20ns", edge_count=1, **attr):
         # 注意：bandwidth、delay 以字符串形式存储，原样写入输出文件
@@ -274,9 +331,16 @@ class NetworkSimulationGraph(nx.Graph):
     def node_is_host(self, node_id):
         return self.nodes[node_id]["type"] == "host"
 
+    def get_physical_topology(self):
+        if self.physical_topology is None:
+            raise RuntimeError("build_graph_config() must be called before get_physical_topology()")
+        return self.physical_topology
+
     # 拓扑到端口映射（供后续路由/导出使用）
     def build_graph_config(self):
         assert self.check_graph_index_valid()
+
+        self.physical_topology = None
 
         total_node_num = self.get_total_num()
 
@@ -317,7 +381,87 @@ class NetworkSimulationGraph(nx.Graph):
                 port_conn_count[v] += 1
                 self.link_infos.append((u, u_port, v, v_port, bw, dl))
 
-        os.makedirs(self.output_dir, exist_ok=True)
+        self.physical_topology = build_physical_topology(self, self.link_infos)
+
+    def build_graph_config_from_links(self, link_infos, port_counts=None):
+        """Install physical links whose endpoint port IDs are already assigned."""
+        assert self.check_graph_index_valid()
+
+        total_node_num = self.get_total_num()
+        if list(self.nodes) != list(range(total_node_num)):
+            raise ValueError(f"节点编号应为 0..{total_node_num - 1} 的连续整数")
+
+        explicit_links = []
+        used_ports = defaultdict(set)
+        edge_counts = defaultdict(int)
+        edge_properties = {}
+        for row_num, link_info in enumerate(link_infos, start=1):
+            if len(link_info) != 6:
+                raise ValueError(f"第{row_num}条链路必须包含6个字段")
+            left, left_port, right, right_port, bandwidth, delay = link_info
+            left = int(left)
+            left_port = int(left_port)
+            right = int(right)
+            right_port = int(right_port)
+            if left not in self or right not in self:
+                raise ValueError(f"第{row_num}条链路引用了不存在的节点")
+            if left == right:
+                raise ValueError(f"第{row_num}条链路不能连接节点自身")
+            if left_port < 0 or right_port < 0:
+                raise ValueError(f"第{row_num}条链路端口号不能为负数")
+            for node_id, port_id in ((left, left_port), (right, right_port)):
+                if port_id in used_ports[node_id]:
+                    raise ValueError(f"节点{node_id}的端口{port_id}被多条链路使用")
+                used_ports[node_id].add(port_id)
+            validate_with_unit("bandwidth", bandwidth, VALID_BANDWIDTH_UNIT, "400Gbps")
+            validate_with_unit("delay", delay, VALID_TIME_UNIT, "10ns")
+
+            edge = tuple(sorted((left, right)))
+            properties = (bandwidth, delay)
+            if edge in edge_properties and edge_properties[edge] != properties:
+                raise ValueError(
+                    f"节点{edge[0]}和{edge[1]}之间的并行链路必须使用相同带宽和时延"
+                )
+            edge_properties[edge] = properties
+            edge_counts[edge] += 1
+            explicit_links.append((left, left_port, right, right_port, bandwidth, delay))
+
+        self.clear_edges()
+        for (left, right), edge_count in sorted(edge_counts.items()):
+            bandwidth, delay = edge_properties[(left, right)]
+            self.add_netisim_edge(
+                left,
+                right,
+                bandwidth=bandwidth,
+                delay=delay,
+                edge_count=edge_count,
+            )
+
+        resolved_port_counts = []
+        for node_id in range(total_node_num):
+            minimum_count = max(used_ports[node_id], default=-1) + 1
+            declared_value = None if port_counts is None else port_counts[node_id]
+            declared_count = minimum_count if declared_value is None else int(declared_value)
+            if declared_count < minimum_count:
+                raise ValueError(
+                    f"节点{node_id}声明{declared_count}个端口，但链路使用了端口{minimum_count - 1}"
+                )
+            resolved_port_counts.append(declared_count)
+
+        self.port_list = [
+            (1 - self.node_is_host(node_id), resolved_port_counts[node_id])
+            for node_id in range(total_node_num)
+        ]
+        self.link_port.clear()
+        self.next_hop_ports = defaultdict(list)
+        self.link_infos = explicit_links
+        for left, left_port, right, right_port, _bandwidth, _delay in explicit_links:
+            self.link_port[(left, right, left_port)] = [right_port]
+            self.link_port[(right, left, right_port)] = [left_port]
+            self.next_hop_ports[(left, right)].append(left_port)
+            self.next_hop_ports[(right, left)].append(right_port)
+
+        self.physical_topology = build_physical_topology(self, self.link_infos)
 
     # 路由表基础结构
     def init_routing_tables(self):
@@ -698,6 +842,149 @@ class NetworkSimulationGraph(nx.Graph):
         self._route_table_requires_on_demand_tp = True
         return self.compressed_route_rows(route_table, host_router=host_router)
 
+    def gen_structured_route_config(self,
+                                    routing_mode="mixed",
+                                    write_file=True,
+                                    host_router=True,
+                                    path_finding_algo=nx.all_shortest_paths):
+        """Discover verified structure and compile table, rule, or mixed routing."""
+        if routing_mode not in {"table", "rule", "mixed"}:
+            raise ValueError("routing_mode must be one of: table, rule, mixed")
+        if self.next_hop_ports == []:
+            self.build_graph_config()
+
+        use_direct_shortest = (
+            routing_mode != "table"
+            and is_default_shortest_path_finder(path_finding_algo)
+        )
+        if use_direct_shortest:
+            topology = self.get_physical_topology()
+            structures = discover_topology_structures(topology)
+            verification = verify_topology_structures(topology, structures)
+            compiled = build_topology_route_config(self, verification, routing_mode)
+            if compiled is None:
+                compiled = build_direct_shortest_route_config(
+                    self,
+                    verification,
+                    routing_mode,
+                )
+        else:
+            baseline = build_route_lookups(self, path_finding_algo=path_finding_algo)
+
+        if routing_mode == "table":
+            split = split_route_lookups(baseline, {})
+            compiled = compile_route_config(split)
+        elif not use_direct_shortest:
+            topology = self.get_physical_topology()
+            structures = discover_topology_structures(topology)
+            verification = verify_topology_structures(topology, structures)
+            rule_candidates = build_rule_route_lookups(
+                self,
+                verification,
+                path_finding_algo=path_finding_algo,
+            )
+            split = split_route_lookups(baseline, rule_candidates)
+            if routing_mode == "rule" and split.table_lookups:
+                raise ValueError(
+                    "rule routing requires every route lookup to pass equivalence verification"
+                )
+            compiled = compile_route_config(split)
+        if write_file:
+            os.makedirs(self.output_dir, exist_ok=True)
+            table_path = os.path.join(self.output_dir, "routing_table.csv")
+            table_rows = self.compressed_route_rows(
+                compiled.table_lookups,
+                host_router=host_router,
+            )
+            with open(table_path, "w", encoding="utf-8", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow(["nodeId", "dstNodeId", "dstPortId", "outPorts", "metrics"])
+                writer.writerows(table_rows)
+
+            port_group_path = os.path.join(self.output_dir, "routing_port_groups.csv")
+            with open(port_group_path, "w", encoding="utf-8", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow(["nodeId", "groupId", "ports"])
+                for group in compiled.port_groups:
+                    writer.writerow([
+                        group.node_id,
+                        group.group_id,
+                        " ".join(map(str, group.ports)),
+                    ])
+
+            rule_path = os.path.join(self.output_dir, "routing_rules.csv")
+            with open(rule_path, "w", encoding="utf-8", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow([
+                    "nodeId",
+                    "dstNodeId",
+                    "dstPortId",
+                    "shortestPortGroups",
+                    "nonShortestPortGroups",
+                ])
+                for rule in compiled.routing_rules:
+                    writer.writerow([
+                        rule.current_node_id,
+                        rule.destination_node_id,
+                        rule.destination_port_id,
+                        " ".join(map(str, rule.shortest_port_groups)),
+                        " ".join(map(str, rule.non_shortest_port_groups)),
+                    ])
+
+            range_rule_path = os.path.join(self.output_dir, "routing_rule_ranges.csv")
+            with open(range_rule_path, "w", encoding="utf-8", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow([
+                    "nodeId",
+                    "dstStartNodeId",
+                    "dstEndNodeId",
+                    "dstPortId",
+                    "shortestPortGroups",
+                    "nonShortestPortGroups",
+                ])
+                for rule in compiled.routing_range_rules:
+                    writer.writerow([
+                        rule.current_node_id,
+                        rule.destination_start_node_id,
+                        rule.destination_end_node_id,
+                        rule.destination_port_id,
+                        " ".join(map(str, rule.shortest_port_groups)),
+                        " ".join(map(str, rule.non_shortest_port_groups)),
+                    ])
+
+            topology_rule_path = os.path.join(self.output_dir, "routing_topology_rules.csv")
+            with open(topology_rule_path, "w", encoding="utf-8", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow([
+                    "ruleId",
+                    "ruleType",
+                    "shape",
+                    "connections",
+                    "nodeId",
+                    "nodeType",
+                    "coordinates",
+                ])
+                for rule_id, rule in enumerate(compiled.topology_rules):
+                    for node in rule.nodes:
+                        writer.writerow([
+                            rule_id,
+                            rule.rule_type,
+                            " ".join(map(str, rule.shape)),
+                            " ".join(rule.connections),
+                            node.node_id,
+                            node.node_type,
+                            " ".join(map(str, node.coordinates)),
+                        ])
+
+        self._route_table_requires_on_demand_tp = True
+        return compiled
+
+    def prepare_structured_case(self, case_path, **kwargs):
+        """Compile verified routing into a reusable structured simulation directory."""
+        from structured_case import prepare_structured_case
+
+        return prepare_structured_case(self, case_path, **kwargs)
+
     # 实际写出 CSV，并填充 route_dict4tp 供 ns3_config 使用
     def write_route_table_to_csv(self, host_router=False):
         route_table = self.route_table_2port
@@ -938,26 +1225,37 @@ class NetworkSimulationGraph(nx.Graph):
         map_dict = {0: "DEVICE", 1: "SWITCH"}
         
         with open(filepath, "w", newline="", encoding="utf-8") as f:
-            f.write("nodeId,nodeType,portNum,forwardDelay\n")
-            
-            # 按 (nodeType, portNum) 分组并合并连续节点
-            for key, group_iter in groupby(enumerate(self.port_list), key=lambda x: x[1]):
+            f.write("nodeId,nodeType,portNum,allocationDelay,forwardDelay,systemId\n")
+
+            node_rows = []
+            for node_id, (node_type, port_num) in enumerate(self.port_list):
+                data = self.nodes[node_id]
+                node_rows.append((
+                    node_type,
+                    port_num,
+                    data["allocation_delay"],
+                    data["forward_delay"],
+                    data.get("system_id", 0),
+                ))
+
+            # 仅合并节点类型、端口数和时延属性完全相同的连续节点。
+            for key, group_iter in groupby(enumerate(node_rows), key=lambda x: x[1]):
                 node_indices = [idx for idx, _ in group_iter]
-                node_type, port_num = key
+                node_type, port_num, allocation_delay, forward_delay, system_id = key
                 
                 # 将连续的节点ID合并为范围
                 ranges = self._get_consecutive_ranges(node_indices)
                 
                 for range_start, range_end in ranges:
-                    # 获取范围内第一个节点的 forward_delay（假设范围内相同）
-                    forward_delay = self.nodes[range_start].get('forward_delay', '0ns')
-                    
                     if range_start == range_end:
                         node_id_str = str(range_start)
                     else:
                         node_id_str = f"{range_start}..{range_end}"
-                    
-                    f.write(f"{node_id_str},{map_dict[node_type]},{port_num},{forward_delay}\n")
+
+                    f.write(
+                        f"{node_id_str},{map_dict[node_type]},{port_num},"
+                        f"{allocation_delay},{forward_delay},{system_id}\n"
+                    )
         print(f"节点配置: {os.path.abspath(filepath)}")
         
     def _get_consecutive_ranges(self, indices):

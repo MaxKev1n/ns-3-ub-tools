@@ -9,15 +9,41 @@ This submodule provides the **Python toolchain** for `scratch/` cases:
 ## Components
 
 ### Topology
+- `structured_case.py` — compiles a `NetworkSimulationGraph`, automatically discovers and verifies
+  repeated structure, caches the result, and prepares a reusable `structured_topology.txt` in the
+  simulation case directory. When verified structures completely and safely compose, the
+  default shortest-path compiler emits compact coordinate/group topology rules without building
+  per-destination DAGs or a baseline table. Other graphs use destination DAGs for exact/range rules
+  and any necessary table fallback. It does not start ns-3 and does not write topology or routing CSV
+  files unless diagnostic export is requested.
+- `prepare_structured_case.py` — loads a Python builder or JSON/YAML topology and prepares the case
+  directory. Simulation execution remains the responsibility of `scratch/run_structured_topo_case.py`
+  in the parent repository.
+- `structured_topology.py` — optional JSON/YAML adapter that expands `nodeGroups`,
+  `groupConnections`, `layeredConnections`, and `explicitConnections` into the same
+  `NetworkSimulationGraph` path. It does not provide a separate recognizer or routing compiler.
 - `net_sim_builder.py` — generates the following files under `./output/<timestamp>/` by default:
 	- `node.csv`
 	- `topology.csv`
 	- `routing_table.csv` (written by `gen_compressed_route_table()` or `gen_route_table()` when `write_file=True`, which is the default)
+		- `routing_port_groups.csv`, `routing_rules.csv`, `routing_rule_ranges.csv`, and `routing_topology_rules.csv` (written by `gen_structured_route_config()` for verified rule or mixed routing)
 	- `transport_channel.csv` (optional; only built for explicit precomputed TP generation)
 
 	Default generation order as used in the example scripts: call `build_graph_config()` → `gen_compressed_route_table()` → `write_config(include_transport=False)`.
+	For automatic structure discovery, call `build_graph_config()` → `gen_structured_route_config(routing_mode="mixed")` → `write_config(include_transport=False)`. Use `routing_mode="rule"` only when incomplete rule coverage should be an error; `routing_mode="table"` keeps every lookup in `routing_table.csv`.
 	Use `gen_route_table()` → `config_transport_channel()` → `write_config(include_transport=True)` only when exact per-destination route rows and precomputed `transport_channel.csv` are explicitly required. For large two-layer Clos cases, `gen_2layer_clos_compressed_route_table(host_num, leaf_sw_num)` is an optional specialized path. Both compressed paths emit range-compressed `routing_table.csv` rows and require on-demand TP creation instead of precomputing host-pair paths and `transport_channel.csv`.
-- `user_topo_example.py`, `user_topo_2layer_clos.py`, `user_topo_4x4_2DFM.py` — example topology definitions that drive `net_sim_builder.py`; by default they generate `node.csv`, `topology.csv`, and compressed `routing_table.csv`.
+- `case_topology_loader.py` — loads an existing custom case without renumbering physical ports. `load_case_topology(case_dir)` reads the case's `node.csv` and `topology.csv`; `load_topology_files(node_path, topology_path)` supports separately located files. Explicit unused ports and parallel physical links are preserved. `load_case_route_lookups()` can optionally stream only a bounded lookup set from a large route table.
+- Automatic discovery currently verifies one-dimensional FullMesh; Ring, Mesh, Torus, and N-dimensional
+  Dimension FullMesh as dimension networks; direct-switch networks; two-level switch networks,
+  including independent multi-plane networks and planes with local plus shared upper switches;
+  classic Dragonfly; pair-design incidence networks such as Balanced Sparse Tree; and switch port
+  extensions. Classic Dragonfly means equal-size router cliques, one logical global router pair between
+  every pair of groups, uniform global degree, and uniform single-router host attachment.
+  Candidate discovery uses the simplified adjacency graph; adoption always returns to the physical-link
+  view to verify endpoint ports, parallel links, and complete link ownership.
+- `../structured_topo_example.py` — minimal NetworkX builder for the prepared structured path.
+- `examples/structured_2devices.yaml` — minimal declarative input for the same prepared path.
+- `user_topo_example.py`, `user_topo_2layer_clos.py`, `user_topo_4x4_2DFM.py` — CSV-generating topology examples that drive `net_sim_builder.py`.
 - `topo_plot.py` — reads `node.csv` + `topology.csv` from the input directory and writes:
 	- `network_topology.png` (always)
 	- `network_topology.pdf` (optional via `--pdf`)
@@ -42,7 +68,7 @@ The `traffic_maker/build_traffic.py` tool  [（README）](./traffic_maker/README
 
 ## Installation
 
-Prerequisite: Python 3.10+.
+Prerequisite: Python 3.11+.
 
 Install third-party dependencies with `uv` and the requirements file:
 
@@ -52,9 +78,129 @@ source .venv/bin/activate
 uv pip install -r requirements.txt
 ```
 
-Dependencies (for reference): pandas, numpy, matplotlib, seaborn, networkx.
+Dependencies (for reference): pandas, numpy, matplotlib, seaborn, networkx, PyYAML.
 
 ## Usage
+
+### Prepare and run a structure-aware topology
+
+The primary path is a Python function that returns `NetworkSimulationGraph`. The class is a NetworkX
+`Graph`, so normal NetworkX graph construction and algorithms can be used before adding the physical
+nodes and links:
+
+```python
+import networkx as nx
+from net_sim_builder import NetworkSimulationGraph
+
+
+def build_topology():
+    shape = nx.complete_graph(4)
+    graph = NetworkSimulationGraph()
+    for node_id in shape.nodes:
+        graph.add_netisim_host(
+            node_id,
+            allocation_delay="1ns",
+            forward_delay="0ns",
+        )
+    for left, right in shape.edges:
+        graph.add_netisim_edge(left, right, bandwidth="400Gbps", delay="20ns")
+    return graph
+```
+
+Prepare the simulation directory from the repository root:
+
+```bash
+python3 scratch/ns-3-ub-tools/prepare_structured_case.py \
+  path/to/topology.py:build_topology \
+  --case-path path/to/case
+```
+
+The command writes `structured_topology.txt` and `structured_summary.json` and then exits. The case
+directory also supplies `network_attribute.txt`, `traffic.csv`, and an optional
+`transport_channel.csv`. Its `node.csv`, `topology.csv`, and `routing_table.csv` are not read in this
+mode. The default `mixed` mode uses verified rules where possible and table entries everywhere else.
+Use `--routing-mode=table` for the existing full-table behavior or `--routing-mode=rule` to require
+complete rule coverage.
+
+Run the prepared directory independently:
+
+```bash
+python3 scratch/run_structured_topo_case.py --case-path path/to/case
+```
+
+With the default `nx.all_shortest_paths`, a fully verified safe composition uses topology rules:
+physical node IDs are mapped to structure coordinates or switch groups, and the runtime derives legal
+next-hop ports from those rules plus the authoritative physical links. No destination lookup is
+expanded during compilation. If the topology is only partly recognized, `mixed` derives the remaining
+lookups one destination DAG at a time, groups repeated candidates into exact/range rules, and keeps
+table entries only where required. It never enumerates all shortest paths or builds a complete
+validation table. Passing `--path-finder` (or `path_finding_algo=`) defines custom routing semantics,
+so that path keeps complete baseline verification and content caching.
+
+The compiler uses a content-addressed cache. Add `--no-cache` to force analysis, or
+`--export-csv=path/to/output` to write the exact installed nodes, links, table entries, port groups,
+exact/range rules, and any declarative group-to-node mapping as diagnostic CSV files. Export is never
+read back by the runner.
+
+The prepare command also accepts a `.json`, `.yaml`, or `.yml` file. Declarative input is only a convenience
+adapter; Python and declarative inputs share the same physical graph, structure verification, routing
+compiler, cache, and simulator protocol.
+
+The declarative format has four connection building blocks:
+
+- `nodeGroups`: node type, count, optional `portCount`, and physical node delays.
+- `groupConnections`: `fullMesh`, `allToAll`, `oneToOne`, `line`, or `ring` within/between groups.
+- `layeredConnections`: ordered layer indexes connected across `shared` or `separate` planes.
+- `explicitConnections`: one link with both `group + index + port` endpoints stated exactly.
+
+All batch connections accept `parallelLinks`; endpoint `ports: [first, last]` limits allocation to an
+inclusive range. Explicit connections reserve their ports first. Batch connections then take the
+lowest free port in their range. A duplicate port, an exhausted range, a bad group/index, or a
+`portCount` smaller than a used port is rejected before ns-3 starts.
+
+```yaml
+version: 1
+defaults:
+  node:
+    allocationDelay: 1ns
+    forwardDelay: 0ns
+  link:
+    bandwidth: 400Gbps
+    delay: 20ns
+
+nodeGroups:
+  - {name: device, type: device, count: 8, portCount: 8}
+  - {name: lower, type: switch, count: 8, portCount: 8}
+  - {name: upper, type: switch, count: 4, portCount: 8}
+
+groupConnections:
+  - pattern: oneToOne
+    endpoints:
+      - {group: device, ports: [0, 0]}
+      - {group: lower, ports: [0, 0]}
+
+layeredConnections:
+  - planeCount: 2
+    planeMode: separate
+    layers:
+      - {group: lower, ports: [1, 7]}
+      - {group: upper, ports: [0, 7]}
+    connections:
+      - {betweenLayers: [0, 1], pattern: allToAll}
+```
+
+Group names and declaration order only identify input nodes. Structure discovery does not treat them,
+generated node IDs, or port ranges as routing evidence.
+
+Simulator arguments belong to the run step and go after `--`:
+
+```bash
+python3 scratch/run_structured_topo_case.py \
+  --case-path path/to/prepared-case \
+  -- --stop-ms=1
+```
+
+Existing CSV cases remain independently runnable with `ub-quick-example --case-path=...`.
 
 ### Trace analysis
 Run the parser on a case directory. It expects `runlog/` and a case-level `traffic.csv`, and writes results into `output/` by default.
