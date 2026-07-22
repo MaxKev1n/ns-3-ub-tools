@@ -86,32 +86,15 @@ Dependencies (for reference): pandas, numpy, matplotlib, seaborn, networkx, PyYA
 
 The primary path is a Python function that returns `NetworkSimulationGraph`. The class is a NetworkX
 `Graph`, so normal NetworkX graph construction and algorithms can be used before adding the physical
-nodes and links:
-
-```python
-import networkx as nx
-from net_sim_builder import NetworkSimulationGraph
-
-
-def build_topology():
-    shape = nx.complete_graph(4)
-    graph = NetworkSimulationGraph()
-    for node_id in shape.nodes:
-        graph.add_netisim_host(
-            node_id,
-            allocation_delay="1ns",
-            forward_delay="0ns",
-        )
-    for left, right in shape.edges:
-        graph.add_netisim_edge(left, right, bandwidth="400Gbps", delay="20ns")
-    return graph
-```
+nodes and links. The parent repository includes `scratch/structured_topo_example.py`, which composes
+an internal four-device FullMesh with a two-switch external network and exposes `build_topology()`.
+Use that checked-in builder as the minimal working example instead of duplicating it here.
 
 Prepare the simulation directory from the repository root:
 
 ```bash
 python3 scratch/ns-3-ub-tools/prepare_structured_case.py \
-  path/to/topology.py:build_topology \
+  scratch/structured_topo_example.py:build_topology \
   --case-path path/to/case
 ```
 
