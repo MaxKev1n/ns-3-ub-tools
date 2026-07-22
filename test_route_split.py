@@ -317,6 +317,34 @@ class RouteSplitTest(unittest.TestCase):
             compiled.rule_lookup_count,
         )
 
+    def test_direct_compiler_keeps_destination_ports_in_one_representation(self):
+        graph = build_clos_with_port_extension()
+        topology = graph.get_physical_topology()
+        verification = verify_topology_structures(
+            topology,
+            discover_topology_structures(topology),
+        )
+
+        compiled = build_direct_shortest_route_config(graph, verification, "mixed")
+        rule_pairs = {
+            (rule.current_node_id, rule.destination_node_id)
+            for rule in compiled.routing_rules
+        }
+        rule_pairs.update(
+            (rule.current_node_id, destination)
+            for rule in compiled.routing_range_rules
+            for destination in range(
+                rule.destination_start_node_id,
+                rule.destination_end_node_id + 1,
+            )
+        )
+        table_pairs = {
+            (current_node, destination_node)
+            for current_node, destination_node, _ in compiled.table_lookups
+        }
+
+        self.assertFalse(rule_pairs & table_pairs)
+
     def test_port_extension_leaves_a_mixed_result(self):
         graph = build_clos_with_port_extension()
         topology = graph.get_physical_topology()

@@ -624,13 +624,10 @@ def build_direct_shortest_route_config(network,
             )
         )
         baseline_lookup_count += len(baseline)
-        for lookup, baseline_metrics in sorted(baseline.items()):
-            baseline_groups = group_route_candidates(baseline_metrics)
-            rule_groups = group_route_candidates(rule_candidates.get(lookup, {}))
-            if baseline_groups is not None and baseline_groups == rule_groups:
-                accumulator.add(*lookup, baseline_groups)
-            else:
-                table_lookups[lookup] = baseline_metrics
+        split = split_route_lookups(baseline, rule_candidates)
+        for lookup, candidates in sorted(split.rule_lookups.items()):
+            accumulator.add(*lookup, candidates)
+        table_lookups.update(split.table_lookups)
 
     if routing_mode == "rule" and table_lookups:
         raise ValueError(
