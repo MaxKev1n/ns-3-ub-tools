@@ -5,14 +5,23 @@ from typing import IO, List
 from ..schedule import Phase, RankOp, Schedule, pretty_print_schedule
 
 
-def build_a2a_pairwise_schedule(rank_size: int, total_bytes: int) -> Schedule:
+def build_a2a_pairwise_schedule(
+    rank_size: int, total_bytes: int, *, preserve_total_bytes: bool = True
+) -> Schedule:
     rank_size = int(rank_size)
     total_bytes = int(total_bytes)
 
     if rank_size <= 1:
-        return Schedule(algo="a2a_pairwise", rank_size=rank_size, total_bytes=total_bytes, n_steps=0, phases=[], block_sizes=None)
+        block_sizes = [total_bytes] if rank_size == 1 else []
+        return Schedule(algo="a2a_pairwise", rank_size=rank_size, total_bytes=total_bytes, n_steps=0, phases=[], block_sizes=block_sizes)
 
-    phase_bytes = int(total_bytes / rank_size)
+    base_bytes, remainder = divmod(total_bytes, rank_size)
+    if preserve_total_bytes:
+        block_sizes = [
+            base_bytes + (1 if index < remainder else 0) for index in range(rank_size)
+        ]
+    else:
+        block_sizes = [base_bytes] * rank_size
 
     phases: List[Phase] = []
     for step in range(rank_size - 1):
@@ -28,8 +37,8 @@ def build_a2a_pairwise_schedule(rank_size: int, total_bytes: int) -> Schedule:
                     recv_from=recv_from,
                     tx_blocks=[send_to],
                     rx_blocks=[recv_from],
-                    tx_bytes=phase_bytes,
-                    rx_bytes=phase_bytes,
+                    tx_bytes=block_sizes[send_to],
+                    rx_bytes=block_sizes[r],
                 )
             )
 
@@ -50,7 +59,7 @@ def build_a2a_pairwise_schedule(rank_size: int, total_bytes: int) -> Schedule:
         rank_size=rank_size,
         total_bytes=total_bytes,
         n_steps=rank_size - 1,
-        block_sizes=None,
+        block_sizes=block_sizes,
         tree=None,
         block_map=None,
         phases=phases,

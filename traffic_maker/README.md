@@ -10,6 +10,37 @@ The `build_traffic.py` entry point can generate traffic patterns corresponding t
 
 ## Quick Start
 
+### Unified v2 CLI
+
+From the tools root, use `ub_tools.py` for new traffic-generation features:
+
+```bash
+python3 ub_tools.py traffic allreduce \
+  --host-count 8 --group-size 4 --data-size 1MB \
+  --algorithm recursive-halving-doubling \
+  --group-layout interleaved \
+  --output-dir ./output/ar-rhd-v2
+
+python3 ub_tools.py traffic alltoall \
+  --host-count 8 --data-size 1MB \
+  --algorithm scatter --peers-per-phase 2 \
+  --output-dir ./output/a2a-scatter-v2
+```
+
+The current v2 algorithm names are:
+
+- AllReduce: `ring`, `nhr`, `recursive-halving-doubling`
+- AllToAll: `pairwise`, `scatter`
+
+`--group-layout` accepts `contiguous` or `interleaved`. Alternatively, `--placement-file` accepts an
+explicit `groupId,rankId,nodeId` CSV; the two options are mutually exclusive. All groups in a
+placement file must have contiguous rank IDs starting at zero and the same group size, and a physical
+node can appear only once. For scatter, `1 <= peers-per-phase < group-size`; changing it only regroups
+pairwise transfers into phases.
+
+The v2 CLI does not accept the legacy short options or names such as `ar_nhr`. Use the command below
+when the timestamped v1 directory layout is required.
+
 ### Build Traffic (Main CLI)
 
 The primary entry point is `build_traffic.py`, which generates a traffic schedule for a given collective algorithm.

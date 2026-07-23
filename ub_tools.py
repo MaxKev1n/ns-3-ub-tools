@@ -6,7 +6,8 @@ import re
 import sys
 from pathlib import Path
 
-from traffic_maker.v2 import COLLECTIVE_REGISTRY, TrafficRequest, write_traffic
+from traffic_maker.algorithms.registry import algorithm_names, collective_names
+from traffic_maker.v2 import TrafficRequest, write_traffic
 
 
 INTERFACE_VERSION = "v2"
@@ -59,18 +60,22 @@ def build_parser() -> argparse.ArgumentParser:
     traffic_parser.set_defaults(_current_parser=traffic_parser)
     collectives = traffic_parser.add_subparsers(dest="collective")
 
-    for collective, algorithms in COLLECTIVE_REGISTRY.items():
+    for collective in collective_names():
+        algorithms = algorithm_names(collective)
+        display_name = "AllReduce" if collective == "allreduce" else "AllToAll"
         collective_parser = collectives.add_parser(
             collective,
-            description="Generate an AllReduce traffic schedule.",
+            description=f"Generate an {display_name} traffic schedule.",
             epilog=(
-                "Example: python3 ub_tools.py traffic allreduce --host-count 8 "
-                "--data-size 1GB --algorithm ring --output-dir ./output"
+                f"Example: python3 ub_tools.py traffic {collective} --host-count 8 "
+                f"--data-size 1GB --algorithm {next(iter(algorithms))} --output-dir ./output"
             ),
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
         collective_parser.add_argument(
-            "--host-count", type=int, required=True, help="total participating physical nodes"
+            "--host-count",
+            type=int,
+            help="total participating physical nodes (required without --placement-file)",
         )
         collective_parser.add_argument(
             "--group-size", type=int, help="ranks per group (default: host-count)"
@@ -79,17 +84,28 @@ def build_parser() -> argparse.ArgumentParser:
             "--data-size",
             type=parse_data_size,
             required=True,
-            help="complete AllReduce data object (B, KB, MB, or GB)",
+            help=f"complete {display_name} data object per rank (B, KB, MB, or GB)",
         )
         collective_parser.add_argument(
             "--algorithm", choices=algorithms, required=True, help="schedule algorithm"
         )
-        collective_parser.add_argument(
+        placement = collective_parser.add_mutually_exclusive_group()
+        placement.add_argument(
             "--group-layout",
-            choices=["contiguous"],
-            default="contiguous",
+            choices=["contiguous", "interleaved"],
             help="automatic physical-node grouping (default: contiguous)",
         )
+        placement.add_argument(
+            "--placement-file",
+            type=Path,
+            help="input CSV mapping groupId,rankId,nodeId",
+        )
+        if collective == "alltoall":
+            collective_parser.add_argument(
+                "--peers-per-phase",
+                type=int,
+                help="scatter peers grouped into each phase (default: 1)",
+            )
         collective_parser.add_argument(
             "--phase-delay",
             type=parse_phase_delay,
@@ -118,6 +134,8 @@ def main() -> int:
         data_size=args.data_size,
         algorithm=args.algorithm,
         group_layout=args.group_layout,
+        placement_file=args.placement_file,
+        peers_per_phase=getattr(args, "peers_per_phase", None),
         phase_delay=args.phase_delay,
         output_dir=args.output_dir,
     )

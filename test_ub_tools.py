@@ -1,15 +1,59 @@
 import csv
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from traffic_maker.algorithms.all_reduce.nhr import build_nhr_schedule
+from traffic_maker.algorithms.all_reduce.recursive_hd import build_ar_rhd_schedule
+from traffic_maker.algorithms.all_to_all.pairwise import build_a2a_pairwise_schedule
+from traffic_maker.algorithms.registry import (
+    ALGORITHM_REGISTRY,
+    get_algorithm,
+    get_legacy_algorithm,
+)
 from traffic_maker.v2 import TrafficRequest, write_traffic
 
 
 REPO_ROOT = Path(__file__).resolve().parent
 CLI = REPO_ROOT / "ub_tools.py"
+LEGACY_CLI = REPO_ROOT / "traffic_maker" / "build_traffic.py"
+
+LEGACY_TRAFFIC_FIXTURES = {
+    "a2a_pairwise": (
+        b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
+        b"0,0,1,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"1,1,2,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"2,2,0,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"3,0,2,2,URMA_WRITE,7,0ns,1,0\r\n"
+        b"4,1,0,2,URMA_WRITE,7,0ns,1,0\r\n"
+        b"5,2,1,2,URMA_WRITE,7,0ns,1,0\r\n"
+    ),
+    "a2a_scatter": (
+        b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
+        b"0,0,1,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"1,1,2,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"2,2,0,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"3,0,2,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"4,1,0,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"5,2,1,2,URMA_WRITE,7,0ns,0,\r\n"
+    ),
+    "ar_rhd": (
+        b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
+        b"0,0,2,0,URMA_WRITE,7,0ns,0,\r\n"
+        b"1,1,0,7,URMA_WRITE,7,0ns,0,\r\n"
+        b"2,2,2,0,URMA_WRITE,7,0ns,0,\r\n"
+        b"3,0,2,0,URMA_WRITE,7,0ns,1,0\r\n"
+        b"4,2,0,7,URMA_WRITE,7,0ns,1,0\r\n"
+        b"5,0,2,7,URMA_WRITE,7,0ns,2,1\r\n"
+        b"6,2,0,0,URMA_WRITE,7,0ns,2,1\r\n"
+        b"7,0,1,7,URMA_WRITE,7,0ns,3,2\r\n"
+        b"8,1,2,0,URMA_WRITE,7,0ns,3,2\r\n"
+        b"9,2,2,0,URMA_WRITE,7,0ns,3,2\r\n"
+    ),
+}
 
 
 class UbToolsCliTest(unittest.TestCase):
@@ -21,6 +65,38 @@ class UbToolsCliTest(unittest.TestCase):
             text=True,
             check=False,
         )
+
+    def test_v1_cli_preserves_legacy_csv_bytes_for_non_divisible_three_rank_cases(self):
+        for algorithm, expected in LEGACY_TRAFFIC_FIXTURES.items():
+            with self.subTest(algorithm=algorithm), tempfile.TemporaryDirectory() as directory:
+                arguments = [
+                    sys.executable,
+                    str(LEGACY_CLI),
+                    "-n",
+                    "3",
+                    "-c",
+                    "3",
+                    "-b",
+                    "7B",
+                    "-a",
+                    algorithm,
+                    "-o",
+                    directory,
+                ]
+                if algorithm == "a2a_scatter":
+                    arguments.extend(["--scatter-k", "2"])
+                result = subprocess.run(
+                    arguments,
+                    cwd=LEGACY_CLI.parent,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                traffic_files = list(Path(directory).glob("*/traffic.csv"))
+                self.assertEqual(len(traffic_files), 1)
+                self.assertEqual(traffic_files[0].read_bytes(), expected)
 
     def test_allreduce_ring_writes_expected_two_rank_schedule(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -147,7 +223,7 @@ class UbToolsCliTest(unittest.TestCase):
                     self.assertNotIn("Traceback", result.stderr)
                     self.assertFalse((output_dir / "traffic.csv").exists())
 
-    def test_direct_request_rejects_a_non_contiguous_group_layout_before_writing(self):
+    def test_direct_request_rejects_an_unknown_group_layout_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
             output_dir = Path(directory) / "case"
             request = TrafficRequest(
@@ -156,11 +232,11 @@ class UbToolsCliTest(unittest.TestCase):
                 group_size=2,
                 data_size=1024,
                 algorithm="ring",
-                group_layout="interleaved",
+                group_layout="random",
                 output_dir=output_dir,
             )
 
-            with self.assertRaisesRegex(ValueError, "group-layout must be contiguous"):
+            with self.assertRaisesRegex(ValueError, "group-layout must be contiguous or interleaved"):
                 write_traffic(request)
 
             self.assertFalse((output_dir / "traffic.csv").exists())
@@ -259,6 +335,261 @@ class UbToolsCliTest(unittest.TestCase):
                     ("3", "2", "512", "5us", "3", "2"),
                 ],
             )
+
+    def test_existing_collective_builders_are_registered_under_v2_names(self):
+        self.assertEqual(
+            get_algorithm("allreduce", "nhr").builder(4, 513),
+            build_nhr_schedule(4, 513),
+        )
+        self.assertEqual(
+            get_algorithm("allreduce", "recursive-halving-doubling").builder(3, 513),
+            build_ar_rhd_schedule(3, 513),
+        )
+        self.assertEqual(
+            get_algorithm("alltoall", "pairwise").builder(4, 513),
+            build_a2a_pairwise_schedule(4, 513),
+        )
+
+    def test_canonical_registry_maps_v2_and_legacy_names_to_the_same_builder(self):
+        expected = {
+            ("allreduce", "ring", "ar_ring"),
+            ("allreduce", "nhr", "ar_nhr"),
+            ("allreduce", "recursive-halving-doubling", "ar_rhd"),
+            ("alltoall", "pairwise", "a2a_pairwise"),
+            ("alltoall", "scatter", "a2a_scatter"),
+        }
+        self.assertEqual(
+            {(entry.collective, entry.name, entry.legacy_name) for entry in ALGORITHM_REGISTRY},
+            expected,
+        )
+        for entry in ALGORITHM_REGISTRY:
+            self.assertIs(get_algorithm(entry.collective, entry.name), entry)
+            self.assertIs(get_legacy_algorithm(entry.legacy_name), entry)
+
+    def test_alltoall_pairwise_preserves_non_divisible_input_bytes(self):
+        schedule = build_a2a_pairwise_schedule(4, 7)
+        single_rank = build_a2a_pairwise_schedule(1, 7)
+
+        self.assertEqual(schedule.block_sizes, [2, 2, 2, 1])
+        self.assertEqual(sum(schedule.block_sizes), 7)
+        self.assertEqual(single_rank.block_sizes, [7])
+        for phase in schedule.phases:
+            for operation in phase.rank_ops:
+                self.assertEqual(operation.tx_bytes, schedule.block_sizes[operation.send_to])
+
+    def test_alltoall_scatter_only_regroups_pairwise_transfers(self):
+        pairwise = get_algorithm("alltoall", "pairwise").builder(4, 7)
+        scatter = get_algorithm("alltoall", "scatter").builder(
+            4, 7, peers_per_phase=2
+        )
+
+        pairwise_transfers = [
+            (operation.rank, operation.send_to, operation.tx_bytes)
+            for phase in pairwise.phases
+            for operation in phase.rank_ops
+        ]
+        scatter_transfers = [
+            (operation.rank, operation.send_to, operation.tx_bytes)
+            for phase in scatter.phases
+            for operation in phase.rank_ops
+        ]
+        self.assertEqual(scatter_transfers, pairwise_transfers)
+        self.assertEqual(len(scatter.phases), 2)
+
+    def test_v2_writer_preserves_each_existing_schedule_phase_and_transfer(self):
+        cases = [
+            ("allreduce", "nhr", None),
+            ("allreduce", "recursive-halving-doubling", None),
+            ("alltoall", "pairwise", None),
+            ("alltoall", "scatter", 2),
+        ]
+        for collective, algorithm, peers_per_phase in cases:
+            with self.subTest(collective=collective, algorithm=algorithm), tempfile.TemporaryDirectory() as directory:
+                output_dir = Path(directory) / "case"
+                arguments = [
+                    "traffic", collective, "--host-count", "4", "--data-size", "513B",
+                    "--algorithm", algorithm, "--output-dir", str(output_dir),
+                ]
+                if peers_per_phase is not None:
+                    arguments.extend(["--peers-per-phase", str(peers_per_phase)])
+                result = self.run_cli(*arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+                builder = get_algorithm(collective, algorithm).builder
+                if peers_per_phase is None:
+                    schedule = builder(4, 513)
+                else:
+                    schedule = builder(4, 513, peers_per_phase=peers_per_phase)
+                expected = [
+                    (str(phase.phase), str(operation.rank), str(operation.send_to), str(operation.tx_bytes))
+                    for phase in schedule.phases
+                    for operation in phase.rank_ops
+                    if operation.send_to >= 0
+                ]
+                with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
+                    rows = list(csv.DictReader(traffic_file))
+                actual = [
+                    (row["phaseId"], row["sourceNodeId"], row["destNodeId"], row["dataSize(Byte)"])
+                    for row in rows
+                ]
+                self.assertEqual(actual, expected)
+
+    def test_interleaved_layout_maps_rank_groups_without_using_domain_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "case"
+            result = self.run_cli(
+                "traffic", "allreduce", "--host-count", "8", "--group-size", "4",
+                "--data-size", "8B", "--algorithm", "ring", "--group-layout",
+                "interleaved", "--output-dir", str(output_dir),
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
+                rows = list(csv.DictReader(traffic_file))
+            first_group_nodes = {
+                int(row["sourceNodeId"]) for row in rows if int(row["phaseId"]) < 6
+            }
+            second_group_nodes = {
+                int(row["sourceNodeId"]) for row in rows if int(row["phaseId"]) >= 6
+            }
+            self.assertEqual(first_group_nodes, {0, 2, 4, 6})
+            self.assertEqual(second_group_nodes, {1, 3, 5, 7})
+
+    def test_placement_file_maps_group_rank_to_explicit_node(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            placement = root / "placement.csv"
+            placement.write_text(
+                "groupId,rankId,nodeId\n0,0,17\n0,1,9\n1,0,4\n1,1,12\n",
+                encoding="utf-8",
+            )
+            output_dir = root / "case"
+            result = self.run_cli(
+                "traffic", "allreduce", "--data-size", "4B", "--algorithm", "ring",
+                "--placement-file", str(placement), "--output-dir", str(output_dir),
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
+                rows = list(csv.DictReader(traffic_file))
+            self.assertEqual(
+                [(row["sourceNodeId"], row["destNodeId"]) for row in rows],
+                [("17", "9"), ("9", "17"), ("17", "9"), ("9", "17"),
+                 ("4", "12"), ("12", "4"), ("4", "12"), ("12", "4")],
+            )
+
+    def test_placement_file_allows_node_reuse_across_groups_and_counts_unique_hosts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            placement = root / "placement.csv"
+            placement.write_text(
+                "groupId,rankId,nodeId\n0,0,7\n0,1,8\n1,0,7\n1,1,9\n",
+                encoding="utf-8",
+            )
+            output_dir = root / "case"
+            result = self.run_cli(
+                "traffic", "allreduce", "--host-count", "3", "--group-size", "2",
+                "--data-size", "4B", "--algorithm", "ring", "--placement-file",
+                str(placement), "--output-dir", str(output_dir),
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
+                rows = list(csv.DictReader(traffic_file))
+            self.assertEqual(
+                {int(row["sourceNodeId"]) for row in rows},
+                {7, 8, 9},
+            )
+
+    def test_placement_file_rejects_invalid_or_conflicting_mappings(self):
+        invalid_files = {
+            "missing rank": "groupId,rankId,nodeId\n0,0,7\n0,2,8\n",
+            "duplicate node": "groupId,rankId,nodeId\n0,0,7\n0,1,7\n",
+            "unequal groups": "groupId,rankId,nodeId\n0,0,7\n0,1,8\n1,0,9\n",
+        }
+        for expected, contents in invalid_files.items():
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                placement = root / "placement.csv"
+                placement.write_text(contents, encoding="utf-8")
+                result = self.run_cli(
+                    "traffic", "allreduce", "--data-size", "4B", "--algorithm", "ring",
+                    "--placement-file", str(placement), "--output-dir", str(root / "case"),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse((root / "case" / "traffic.csv").exists())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            placement = root / "placement.csv"
+            placement.write_text("groupId,rankId,nodeId\n0,0,7\n0,1,8\n", encoding="utf-8")
+            result = self.run_cli(
+                "traffic", "allreduce", "--host-count", "3", "--group-size", "2",
+                "--data-size", "4B", "--algorithm", "ring", "--placement-file",
+                str(placement), "--output-dir", str(root / "case"),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("host-count 3 does not match placement-file host count 2", result.stderr)
+
+    def test_group_layout_and_placement_file_are_mutually_exclusive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            placement = root / "placement.csv"
+            placement.write_text("groupId,rankId,nodeId\n0,0,7\n0,1,8\n", encoding="utf-8")
+            result = self.run_cli(
+                "traffic", "allreduce", "--data-size", "4B", "--algorithm", "ring",
+                "--group-layout", "contiguous", "--placement-file", str(placement),
+                "--output-dir", str(root / "case"),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not allowed with argument --group-layout", result.stderr)
+
+    def test_peers_per_phase_is_scatter_only_and_range_checked(self):
+        for algorithm, peers, message in (
+            ("pairwise", "2", "only valid with --algorithm scatter"),
+            ("scatter", "0", "must satisfy 1 <= K < group-size"),
+            ("scatter", "4", "must satisfy 1 <= K < group-size"),
+        ):
+            with self.subTest(algorithm=algorithm, peers=peers), tempfile.TemporaryDirectory() as directory:
+                result = self.run_cli(
+                    "traffic", "alltoall", "--host-count", "4", "--data-size", "7B",
+                    "--algorithm", algorithm, "--peers-per-phase", peers, "--output-dir",
+                    str(Path(directory) / "case"),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_v2_rejects_legacy_options_and_algorithm_names(self):
+        legacy_option = self.run_cli("traffic", "allreduce", "-n", "4")
+        with tempfile.TemporaryDirectory() as directory:
+            legacy_algorithm = self.run_cli(
+                "traffic", "allreduce", "--host-count", "4", "--data-size", "4B",
+                "--algorithm", "ar_nhr", "--output-dir", str(Path(directory) / "case"),
+            )
+        self.assertNotEqual(legacy_option.returncode, 0)
+        self.assertNotEqual(legacy_algorithm.returncode, 0)
+        self.assertIn("invalid choice: 'ar_nhr'", legacy_algorithm.stderr)
+
+    def test_legacy_cli_keeps_timestamp_directory_and_representative_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "build_traffic.py", "-n", "2", "-c", "2", "-b", "4B",
+                 "-a", "ar_ring", "-o", directory],
+                cwd=REPO_ROOT / "traffic_maker", capture_output=True, text=True, check=False,
+                env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "traffic_maker")},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            generated = list(Path(directory).glob("*_2_2_4_ar_ring_d0_linear/traffic.csv"))
+            self.assertEqual(len(generated), 1)
+            with generated[0].open(newline="", encoding="utf-8") as traffic_file:
+                rows = list(csv.reader(traffic_file))
+            self.assertEqual(rows[1:], [
+                ["0", "0", "1", "0", "URMA_WRITE", "7", "0ns", "0", ""],
+                ["1", "1", "0", "4", "URMA_WRITE", "7", "0ns", "0", ""],
+                ["2", "0", "1", "4", "URMA_WRITE", "7", "0ns", "1", "0"],
+                ["3", "1", "0", "0", "URMA_WRITE", "7", "0ns", "1", "0"],
+            ])
 
     def test_version_and_each_available_help_level_are_discoverable(self):
         version = self.run_cli("--version")

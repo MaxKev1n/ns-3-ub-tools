@@ -59,7 +59,8 @@ The `traffic_maker/build_traffic.py` tool  [（README）](./traffic_maker/README
   - `traffic_matrix.csv`
 - `traffic_maker/simai_flow_to_traffic.py` — converts SimAI MockNCCL flow exports into ns-3-ub `traffic.csv`. See [SimAI flow workflow](./traffic_maker/SIMAI_FLOW_WORKFLOW.md).
 
-The v2 interface can generate a minimal two-host AllReduce Ring case:
+The v2 interface supports AllReduce `ring`, `nhr`, and
+`recursive-halving-doubling`, plus AllToAll `pairwise` and `scatter`:
 
 ```bash
 python3 ub_tools.py traffic allreduce \
@@ -68,11 +69,40 @@ python3 ub_tools.py traffic allreduce \
   --algorithm ring \
   --group-layout contiguous \
   --output-dir ./output/ar-ring-v2
+
+python3 ub_tools.py traffic alltoall \
+  --host-count 8 \
+  --group-size 4 \
+  --data-size 1MB \
+  --algorithm scatter \
+  --peers-per-phase 2 \
+  --group-layout interleaved \
+  --output-dir ./output/a2a-scatter-v2
 ```
 
-`--data-size` is the complete AllReduce data object per rank and accepts a positive integer with
-`B`, `KB`, `MB`, or `GB` (binary multipliers). The legacy `traffic_maker/build_traffic.py` command is
-an independent v1 script with its own arguments and behavior; `ub_tools.py` does not proxy it.
+`--data-size` is the complete collective data object per rank and accepts a positive integer with
+`B`, `KB`, `MB`, or `GB` (binary multipliers). Automatic groups can be `contiguous` or `interleaved`.
+For explicit placement, omit `--group-layout` and provide a CSV file:
+
+```csv
+groupId,rankId,nodeId
+0,0,17
+0,1,9
+```
+
+```bash
+python3 ub_tools.py traffic allreduce \
+  --data-size 1MB \
+  --algorithm nhr \
+  --placement-file placement.csv \
+  --output-dir ./output/ar-nhr-v2
+```
+
+`--peers-per-phase` is valid only for AllToAll `scatter`. It groups existing pairwise transfers into
+fewer phases without changing their destinations or byte counts. The legacy
+`traffic_maker/build_traffic.py` command remains an independent v1 script with its original options,
+default timestamped output directory, and algorithm names; `ub_tools.py` does not proxy it or accept
+the legacy short options.
 
 ### Trace analysis
 - `trace_analysis/parse_trace.py` — runs the two scripts below using the current Python interpreter.

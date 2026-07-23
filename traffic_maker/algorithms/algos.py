@@ -4,6 +4,7 @@ from typing import List, Tuple
 from .all_reduce.ring import build_ar_ring_schedule
 from .all_reduce.nhr import build_nhr_schedule
 from .all_reduce.recursive_hd import build_ar_rhd_schedule
+from .registry import legacy_algorithm_names
 from .schedule import Schedule
 
 # (sender_rank, receiver_rank, byte_count)
@@ -12,7 +13,7 @@ LogicCommPair = Tuple[int, int, int]
 LogicCommPairsByPhase = List[List[LogicCommPair]]
 
 
-AVAILABLE_ALGOS = ["ar_ring", "ar_nhr", "ar_rhd", "a2a_pairwise", "a2a_scatter"]
+AVAILABLE_ALGOS = list(legacy_algorithm_names())
 
 
 def print_logic_comm_pairs_by_phase(logic_comm_pairs: LogicCommPairsByPhase, *, title: str | None = None) -> None:

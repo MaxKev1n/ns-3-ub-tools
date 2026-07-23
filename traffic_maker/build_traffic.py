@@ -1,10 +1,11 @@
-import os
 import argparse
 import datetime
+import os
 import shutil
-import csv
+from pathlib import Path
 
-from algorithms.algos import AVAILABLE_ALGOS, generate_logic_comm_pairs
+from algorithms.registry import get_legacy_algorithm, legacy_algorithm_names
+from algorithms.writer import write_schedule_csv
 
 
 def generate_all_rank_table(total_host, n_comm_size, rank_mapping='linear'):
@@ -37,66 +38,6 @@ def generate_all_rank_table(total_host, n_comm_size, rank_mapping='linear'):
         raise ValueError(f"Unknown rank_mapping strategy: {rank_mapping}. Choose 'linear' or 'round-robin'")
     
     return all_rank_table
-
-
-def write_rdma_operations(output_dir, all_rank_table, logic_comm_pairs, phase_delay_ns: int = 0):
-    """Write RDMA operations to traffic.csv."""
-    if os.path.exists(output_dir):
-        shutil.rmtree(output_dir)
-    os.makedirs(output_dir)
-    
-    table = {
-        'taskId': [],
-        'sourceNode': [],
-        'destNode': [],
-        'dataSize': [],
-        'opType': [],
-        'priority': [],
-        'delay': [],
-        'phaseId': [],
-        'dependOnPhases': [],
-    }
-    taskId = -1
-    phaseId = -1
-    for rt_id in range(len(all_rank_table)):
-        rt = all_rank_table[rt_id]
-        for phase_id_in_one_operate in range(len(logic_comm_pairs)):
-            phaseId += 1
-            for pair in logic_comm_pairs[phase_id_in_one_operate]:
-                taskId += 1
-                send_rank = int(rt[pair[0]])
-                recv_rank = int(rt[pair[1]])
-                trans_byte = pair[2]
-                table['taskId'].append(taskId)
-                table['sourceNode'].append(send_rank)
-                table['destNode'].append(recv_rank)
-                table['dataSize'].append(int(trans_byte))
-                table['opType'].append('URMA_WRITE')
-                table['priority'].append(7)
-                table['delay'].append(f"{phase_delay_ns}ns")
-                table['phaseId'].append(phaseId)
-                table['dependOnPhases'].append(phaseId - 1 if phase_id_in_one_operate != 0 else -1)
-    
-    with open(output_dir + '/traffic.csv', 'w', newline='', encoding='utf-8') as f:
-        writer = csv.writer(f)
-        header = ['taskId', 'sourceNodeId', 'destNodeId', 'dataSize(Byte)',
-                  'opType', 'priority', 'delay', 'phaseId', 'dependOnPhases']
-        writer.writerow(header)
-
-        rows = zip(
-            table['taskId'],
-            table['sourceNode'],
-            table['destNode'],
-            table['dataSize'],
-            table['opType'],
-            table['priority'],
-            table['delay'],
-            table['phaseId'],
-            table['dependOnPhases'],
-        )
-        for row in rows:
-            dep = '' if row[-1] == -1 else str(row[-1])
-            writer.writerow((*row[:-1], dep))
 
 
 def parse_size(size_str):
@@ -144,7 +85,7 @@ def parse_args():
                         help='Communication domain size (hosts per domain)')
     parser.add_argument('-b', '--data-size', dest='comm_byte', type=str, required=True,
                         help='Per-participant total data volume for one collective (B/KB/MB/GB); algo will slice/partition per phase internally')
-    parser.add_argument('-a', '--algo', type=str, required=True, choices=AVAILABLE_ALGOS,
+    parser.add_argument('-a', '--algo', type=str, required=True, choices=legacy_algorithm_names(),
                         help='Collective communication algorithm')
     parser.add_argument('--scatter-k', dest='scatter_k', type=int, default=1,
                         help='Only for a2a_scatter: merge every k pairwise phases into one (1 <= k < comm_size)')
@@ -176,13 +117,21 @@ if __name__ == "__main__":
     all_rank_table = generate_all_rank_table(total_host, comm_size, rank_mapping)
     print(f"rank_table: {all_rank_table}")
 
-    logic_comm_pairs = generate_logic_comm_pairs(
-        algo=algo,
-        comm_size=int(comm_size),
-        comm_bytes=int(comm_byte),
-        scatter_k=int(scatter_k),
-    )
-    print(f"phases: {len(logic_comm_pairs)}")
+    algorithm = get_legacy_algorithm(algo)
+    builder_options = dict(algorithm.legacy_options)
+    if algo == 'a2a_scatter':
+        builder_options['peers_per_phase'] = int(scatter_k)
+    schedule = algorithm.builder(int(comm_size), int(comm_byte), **builder_options)
+    print(f"phases: {len(schedule.phases)}")
 
-    write_rdma_operations(output_dir, all_rank_table, logic_comm_pairs, phase_delay_ns=phase_delay)
+    if os.path.exists(output_dir):
+        shutil.rmtree(output_dir)
+    write_schedule_csv(
+        Path(output_dir) / 'traffic.csv',
+        all_rank_table,
+        schedule,
+        phase_delay=f"{phase_delay}ns",
+        include_inactive=True,
+        delay_first_phase=True,
+    )
     print(f"traffic.csv written to: {output_dir}/traffic.csv")
