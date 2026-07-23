@@ -59,6 +59,21 @@ The `traffic_maker/build_traffic.py` tool  [（README）](./traffic_maker/README
   - `traffic_matrix.csv`
 - `traffic_maker/simai_flow_to_traffic.py` — converts SimAI MockNCCL flow exports into ns-3-ub `traffic.csv`. See [SimAI flow workflow](./traffic_maker/SIMAI_FLOW_WORKFLOW.md).
 
+The v2 interface can generate a minimal two-host AllReduce Ring case:
+
+```bash
+python3 ub_tools.py traffic allreduce \
+  --host-count 2 \
+  --data-size 1MB \
+  --algorithm ring \
+  --group-layout contiguous \
+  --output-dir ./output/ar-ring-v2
+```
+
+`--data-size` is the complete AllReduce data object per rank and accepts a positive integer with
+`B`, `KB`, `MB`, or `GB` (binary multipliers). The legacy `traffic_maker/build_traffic.py` command is
+an independent v1 script with its own arguments and behavior; `ub_tools.py` does not proxy it.
+
 ### Trace analysis
 - `trace_analysis/parse_trace.py` — runs the two scripts below using the current Python interpreter.
 - `trace_analysis/task_statistics.py` — reads `runlog/TaskTrace_node_*.tr` and `runlog/PacketTrace_node_*.tr` plus the case `traffic.csv`, and writes:
