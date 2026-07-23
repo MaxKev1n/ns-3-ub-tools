@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from traffic_maker.algorithms.registry import algorithm_names, collective_names
 from traffic_maker.simai_flow_to_traffic import convert, read_jsonl, read_rank_map
 from traffic_maker.v2 import TrafficRequest, write_traffic
 from structured_case import prepare_structured_case
+from case_inspector import check_case, inspect_case
 from topology_source import load_topology_source, plot_topology_graph, topology_summary
 
 
@@ -145,6 +147,23 @@ def build_parser() -> argparse.ArgumentParser:
     topology_plot.add_argument(
         "--output", type=Path, required=True, help="output image path (for example topology.png)"
     )
+
+    case_parser = commands.add_parser(
+        "case",
+        description="Show or validate a prepared case without starting ns-3.",
+        epilog="Example: python3 ub_tools.py case check ./case",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    case_parser.set_defaults(_current_parser=case_parser)
+    case_commands = case_parser.add_subparsers(dest="case_command")
+    for name, description in (
+        ("show", "show a case summary"),
+        ("check", "validate case files and routing artifacts"),
+    ):
+        command = case_commands.add_parser(name, description=description)
+        command.set_defaults(_current_parser=command)
+        command.add_argument("case_path", type=Path, help="prepared case directory")
+        command.add_argument("--json", action="store_true", help="print the summary as JSON")
 
     for collective in collective_names():
         algorithms = algorithm_names(collective)
@@ -301,6 +320,26 @@ def main() -> int:
             f"nodes={summary['nodes']} links={summary['links']} "
             f"route-generation={prepared.compile_result.route_generation}"
         )
+        return 0
+    if args.command == "case":
+        if args.case_command is None:
+            args._current_parser.print_help(file=sys.stderr)
+            return 2
+        try:
+            result = check_case(args.case_path) if args.case_command == "check" else inspect_case(args.case_path)
+        except (OSError, TypeError, ValueError, struct.error) as error:
+            parser.error(str(error))
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print(
+                f"case={result['casePath']} format={result['format']} "
+                f"nodes={result['topology']['nodes']} links={result['topology']['links']}"
+            )
+            if "trafficTasks" in result:
+                print(f"traffic tasks={result['trafficTasks']}")
+            if args.case_command == "check":
+                print("case check: valid")
         return 0
     if args.collective is None:
         args._current_parser.print_help(file=sys.stderr)

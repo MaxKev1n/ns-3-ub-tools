@@ -117,6 +117,13 @@ python3 ub_tools.py topology plot examples/structured_2devices.yaml \
 The source can also be `path.py:function` or a directory containing `node.csv` and `topology.csv`.
 `topology check` and `topology plot` do not prepare or start ns-3.
 
+Prepared cases can be inspected without running the simulator:
+
+```bash
+python3 ub_tools.py case show ./case
+python3 ub_tools.py case check ./case --json
+```
+
 ```bash
 python3 ub_tools.py traffic allreduce \
   --data-size 1MB \

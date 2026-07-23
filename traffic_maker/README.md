@@ -69,6 +69,14 @@ python3 ../ub_tools.py topology build ../examples/structured_2devices.yaml \
   --case-path /tmp/structured-case --route-generation mixed
 ```
 
+Use `case show` for a read-only summary and `case check` to validate required files and structured
+routing checksums. Neither command starts ns-3 or rewrites the case:
+
+```bash
+python3 ../ub_tools.py case show /tmp/structured-case
+python3 ../ub_tools.py case check /tmp/structured-case --json
+```
+
 ### Build Traffic (Main CLI)
 
 The primary entry point is `build_traffic.py`, which generates a traffic schedule for a given collective algorithm.

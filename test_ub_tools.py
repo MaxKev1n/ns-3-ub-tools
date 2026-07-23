@@ -217,6 +217,69 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertIn("function is not callable", missing_function.stderr)
             self.assertEqual(list(root.glob("structured_*")), [])
 
+    def test_case_show_and_check_accept_csv_and_structured_cases_without_mutating(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = self.write_topology_sources(root)
+            csv_case = Path(sources["csv"])
+            csv_case_hash_before = {
+                path.name: path.read_bytes() for path in sorted(csv_case.iterdir())
+            }
+            csv_show = self.run_cli("case", "show", str(csv_case), "--json")
+            csv_check = self.run_cli("case", "check", str(csv_case))
+            self.assertEqual(csv_show.returncode, 0, csv_show.stderr)
+            self.assertEqual(json.loads(csv_show.stdout)["format"], "csv")
+            self.assertEqual(csv_check.returncode, 0, csv_check.stderr)
+            self.assertEqual(
+                csv_case_hash_before,
+                {path.name: path.read_bytes() for path in sorted(csv_case.iterdir())},
+            )
+
+            structured_case = root / "structured-case"
+            build = self.run_cli(
+                "topology", "build", sources["json"], "--case-path",
+                str(structured_case), "--no-cache",
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            structured_hash_before = {
+                path.name: path.read_bytes() for path in sorted(structured_case.iterdir())
+            }
+            structured_show = self.run_cli("case", "show", str(structured_case), "--json")
+            structured_check = self.run_cli("case", "check", str(structured_case))
+            self.assertEqual(structured_show.returncode, 0, structured_show.stderr)
+            self.assertEqual(json.loads(structured_show.stdout)["format"], "structured")
+            self.assertEqual(structured_check.returncode, 0, structured_check.stderr)
+            self.assertEqual(
+                structured_hash_before,
+                {path.name: path.read_bytes() for path in sorted(structured_case.iterdir())},
+            )
+
+    def test_case_check_reports_missing_and_bad_structured_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing = root / "missing"
+            missing.mkdir()
+            (missing / "structured_topology.txt").write_text("bad\n", encoding="utf-8")
+            missing_result = self.run_cli("case", "check", str(missing))
+            self.assertNotEqual(missing_result.returncode, 0)
+            self.assertIn("missing required files", missing_result.stderr)
+
+            sources = self.write_topology_sources(root)
+            case_path = root / "structured"
+            build = self.run_cli(
+                "topology", "build", sources["json"], "--case-path", str(case_path),
+                "--no-cache",
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            summary = json.loads((case_path / "structured_summary.json").read_text())
+            summary["protocolVersion"] = -1
+            (case_path / "structured_summary.json").write_text(
+                json.dumps(summary), encoding="utf-8"
+            )
+            bad_version = self.run_cli("case", "check", str(case_path))
+            self.assertNotEqual(bad_version.returncode, 0)
+            self.assertIn("protocolVersion", bad_version.stderr)
+
     def test_allreduce_ring_writes_expected_two_rank_schedule(self):
         with tempfile.TemporaryDirectory() as directory:
             output_dir = Path(directory) / "case"
