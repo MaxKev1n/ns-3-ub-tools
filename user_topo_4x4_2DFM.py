@@ -1,4 +1,3 @@
-import os
 import net_sim_builder as netsim
 import networkx as nx
 
@@ -21,7 +20,7 @@ def all_shortest_paths(G, source, target):
         paths = []
     return paths
 
-if __name__ == '__main__':
+def build_topology(print_groups=False):
     graph = netsim.NetworkSimulationGraph()
 
     row_num = 4
@@ -45,8 +44,9 @@ if __name__ == '__main__':
         for y in range(row_num):
             host_in_row.append(x * row_num + y)
             host_in_col.append(y * col_num + x)
-        print(host_in_row)
-        print(host_in_col)
+        if print_groups:
+            print(host_in_row)
+            print(host_in_col)
         for i in range(row_num):
             for j in range(i + 1, row_num):
                 host_id = host_in_row[i]
@@ -58,6 +58,12 @@ if __name__ == '__main__':
                 host_id = host_in_col[i]
                 another_host_id = host_in_col[j]
                 graph.add_netisim_edge(host_id, another_host_id, bandwidth='400Gbps', delay='10ns', edge_count=1)
+
+    return graph
+
+
+def main():
+    graph = build_topology(print_groups=True)
    
     # step3: 生成配置文件,build_graph_config会生成一系列中间数据,最终生成dcn2.0_config.xml文件
     graph.build_graph_config()
@@ -65,3 +71,7 @@ if __name__ == '__main__':
     graph.gen_compressed_route_table(path_finding_algo=all_shortest_paths, multiple_workers=4)
     # step3.3: 使用 on-demand TP，避免预生成 host-pair transport_channel.csv
     graph.write_config(include_transport=False)
+
+
+if __name__ == '__main__':
+    main()

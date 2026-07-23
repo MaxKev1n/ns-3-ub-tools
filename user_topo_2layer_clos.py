@@ -8,7 +8,7 @@ def all_shortest_paths(G, source, target):
     except nx.NetworkXNoPath:
         return []
 
-if __name__ == '__main__':
+def build_topology():
     graph = netsim.NetworkSimulationGraph()
 
     host_num = 512
@@ -46,6 +46,12 @@ if __name__ == '__main__':
         for spine_idx, spine_id in enumerate(spine_ids):
             graph.add_netisim_edge(leaf_id, spine_id, bandwidth='400Gbps', delay='20ns', edge_count=1)
 
+    return graph
+
+
+def main():
+    graph = build_topology()
+
 
     # step3: 生成配置文件
     # step3.1: build_graph_config会生成一系列中间数据
@@ -54,3 +60,7 @@ if __name__ == '__main__':
     graph.gen_compressed_route_table(path_finding_algo=all_shortest_paths, multiple_workers=4)
     # step3.3: 使用 on-demand TP，避免预生成 host-pair transport_channel.csv
     graph.write_config(include_transport=False)
+
+
+if __name__ == '__main__':
+    main()

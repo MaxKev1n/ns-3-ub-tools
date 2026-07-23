@@ -231,6 +231,7 @@ class UbToolsCliTest(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("route-generation=full", result.stdout)
             self.assertTrue((output_dir / "node.csv").is_file())
             self.assertTrue((output_dir / "topology.csv").is_file())
             self.assertTrue((output_dir / "routing_table.csv").is_file())
@@ -239,6 +240,23 @@ class UbToolsCliTest(unittest.TestCase):
             checked = self.run_cli("case", "check", str(output_dir), "--json")
             self.assertEqual(checked.returncode, 0, checked.stderr)
             self.assertEqual(json.loads(checked.stdout)["format"], "csv")
+
+    def test_csv_format_rejects_structured_and_mixed_route_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.write_topology_sources(root)["json"]
+
+            for route_generation in ("structured", "mixed"):
+                with self.subTest(route_generation=route_generation):
+                    result = self.run_cli(
+                        "topology", "build", source, "--output-dir",
+                        str(root / route_generation), "--case-format", "csv",
+                        "--route-generation", route_generation, "--no-cache",
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("supports only --route-generation full", result.stderr)
+                    self.assertIn("--case-format structured", result.stderr)
+                    self.assertIn("--export-csv", result.stderr)
 
     def test_topology_build_and_plot_refuse_to_overwrite_outputs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -394,6 +412,31 @@ class UbToolsCliTest(unittest.TestCase):
             bad_version = self.run_cli("case", "check", str(case_path))
             self.assertNotEqual(bad_version.returncode, 0)
             self.assertIn("protocolVersion", bad_version.stderr)
+
+    def test_case_check_rejects_topology_rules_in_a_csv_runtime_case(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            csv_case = Path(self.write_topology_sources(root)["csv"])
+            self.write_shared_case_files(csv_case)
+            (csv_case / "routing_table.csv").write_text(
+                "nodeId,dstNodeId,dstPortId,outPorts,metrics\n",
+                encoding="utf-8",
+            )
+            (csv_case / "routing_topology_rules.csv").write_text(
+                "ruleId,ruleType,shape,connections,nodeId,nodeType,coordinates\n"
+                "0,dimension,2,fullMesh,0,host,0\n"
+                "0,dimension,2,fullMesh,1,host,1\n",
+                encoding="utf-8",
+            )
+
+            shown = self.run_cli("case", "show", str(csv_case), "--json")
+            checked = self.run_cli("case", "check", str(csv_case))
+
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            self.assertEqual(json.loads(shown.stdout)["routing"]["topologyRuleRows"], 2)
+            self.assertEqual(checked.returncode, 2)
+            self.assertIn("CSV runtime does not load routing_topology_rules.csv", checked.stderr)
+            self.assertIn("regenerate the CSV case with full routing", checked.stderr)
 
     def test_case_show_reports_routes_and_check_rejects_bad_node_references(self):
         with tempfile.TemporaryDirectory() as directory:

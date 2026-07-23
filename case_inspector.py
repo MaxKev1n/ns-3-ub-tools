@@ -201,6 +201,9 @@ def inspect_case(case_path: str | Path) -> dict:
     route_table = case / "routing_table.csv"
     if route_table.is_file():
         result["routing"] = {"routingTableRows": _count_csv_rows(route_table)}
+        topology_rules = case / "routing_topology_rules.csv"
+        if topology_rules.is_file():
+            result["routing"]["topologyRuleRows"] = _count_csv_rows(topology_rules)
     elif format_name == "structured":
         result["routing"] = {
             "routeGeneration": summary.get("routeGeneration"),
@@ -231,6 +234,7 @@ def check_case(case_path: str | Path) -> dict:
         has_port_groups = (case / "routing_port_groups.csv").is_file()
         has_rules = (case / "routing_rules.csv").is_file()
         has_range_rules = (case / "routing_rule_ranges.csv").is_file()
+        topology_rules = case / "routing_topology_rules.csv"
         if has_port_groups != has_rules:
             errors.append(
                 "routing_port_groups.csv and routing_rules.csv must be provided together"
@@ -238,6 +242,11 @@ def check_case(case_path: str | Path) -> dict:
         if has_range_rules and not has_port_groups:
             errors.append(
                 "routing_rule_ranges.csv requires routing_port_groups.csv and routing_rules.csv"
+            )
+        if topology_rules.is_file() and _count_csv_rows(topology_rules) > 0:
+            errors.append(
+                "CSV runtime does not load routing_topology_rules.csv; use a structured case "
+                "for structured or mixed routing, or regenerate the CSV case with full routing"
             )
     if result["format"] == "csv":
         try:

@@ -159,8 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="output case format (default: structured)",
     )
     topology_build.add_argument(
-        "--route-generation", choices=["full", "structured", "mixed"], default="mixed",
-        help="offline route generation strategy (default: mixed)",
+        "--route-generation", choices=["full", "structured", "mixed"],
+        help="offline route generation strategy (default: mixed for structured, full for csv)",
     )
     topology_build.add_argument("--cache-dir", type=Path, help="route cache directory")
     topology_build.add_argument("--no-cache", action="store_true", help="disable route cache")
@@ -392,13 +392,22 @@ def main() -> int:
                 print(f"topology plot written to: {output}")
                 return 0
             output_dir = args.output_dir
+            effective_route_generation = args.route_generation or (
+                "full" if args.case_format == "csv" else "mixed"
+            )
             if args.case_format == "csv":
                 if args.export_csv is not None:
                     raise ValueError("--export-csv cannot be combined with --case-format csv")
+                if effective_route_generation != "full":
+                    raise ValueError(
+                        "--case-format csv supports only --route-generation full; "
+                        "use --case-format structured for structured or mixed routing, "
+                        "or use --export-csv for a diagnostic snapshot"
+                    )
                 require_available_outputs(output_dir, CSV_OUTPUT_FILES)
                 compile_result = compile_structured_routes(
                     graph,
-                    route_generation=args.route_generation,
+                    route_generation=effective_route_generation,
                     use_cache=not args.no_cache,
                     cache_dir=args.cache_dir,
                 )
@@ -413,7 +422,7 @@ def main() -> int:
                 prepared = prepare_structured_case(
                     graph,
                     output_dir,
-                    route_generation=args.route_generation,
+                    route_generation=effective_route_generation,
                     use_cache=not args.no_cache,
                     cache_dir=args.cache_dir,
                     export_dir=args.export_csv,
