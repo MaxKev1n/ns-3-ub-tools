@@ -59,7 +59,7 @@ The `traffic_maker/build_traffic.py` tool  [（README）](./traffic_maker/README
   - `traffic_matrix.csv`
 - `traffic_maker/simai_flow_to_traffic.py` — converts SimAI MockNCCL flow exports into ns-3-ub `traffic.csv`. See [SimAI flow workflow](./traffic_maker/SIMAI_FLOW_WORKFLOW.md).
 
-The v2 interface supports AllReduce, ReduceScatter, AllGather, and AllToAll generators:
+The v2 interface supports AllReduce, ReduceScatter, AllGather, AllToAll, and AllToAllV generators:
 
 ```bash
 python3 ub_tools.py traffic allreduce \
@@ -77,6 +77,13 @@ python3 ub_tools.py traffic alltoall \
   --peers-per-phase 2 \
   --group-layout interleaved \
   --output-dir ./output/a2a-scatter-v2
+
+python3 ub_tools.py traffic alltoallv \
+  --host-count 4 \
+  --data-size 1KB \
+  --algorithm pairwise \
+  --distribution uniform \
+  --output-dir ./output/a2av-uniform-v2
 ```
 
 `--data-size` is the complete collective data object per rank and accepts a positive integer with

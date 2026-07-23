@@ -33,12 +33,18 @@ The current v2 algorithm names are:
 - ReduceScatter: `ring`, `nhr`, `recursive-halving`
 - AllGather: `ring`, `nhr`, `recursive-doubling`
 - AllToAll: `pairwise`, `scatter`
+- AllToAllV: `pairwise`
 
 `--group-layout` accepts `contiguous` or `interleaved`. Alternatively, `--placement-file` accepts an
 explicit `groupId,rankId,nodeId` CSV; the two options are mutually exclusive. All groups in a
 placement file must have contiguous rank IDs starting at zero and the same group size, and a physical
-node can appear only once. For scatter, `1 <= peers-per-phase < group-size`; changing it only regroups
-pairwise transfers into phases.
+node can appear only once within a group. For scatter, `1 <= peers-per-phase < group-size`; changing
+it only regroups pairwise transfers into phases.
+
+AllToAllV uses `--distribution matrix|uniform|random`. Matrix input is a square CSV of byte counts
+and uses `--traffic-matrix` instead of `--data-size`; uniform input splits `--data-size` in stable
+rank order; random input also requires an integer `--seed`. The diagonal is omitted by default and
+can be retained with `--include-local`.
 
 The v2 CLI does not accept the legacy short options or names such as `ar_nhr`. Use the command below
 when the timestamped v1 directory layout is required.

@@ -67,15 +67,25 @@ def build_parser() -> argparse.ArgumentParser:
             "reduce-scatter": "ReduceScatter",
             "allgather": "AllGather",
             "alltoall": "AllToAll",
+            "alltoallv": "AllToAllV",
         }
         display_name = display_names[collective]
+        if collective == "alltoallv":
+            example = (
+                "python3 ub_tools.py traffic alltoallv --host-count 8 "
+                "--data-size 1GB --algorithm pairwise --distribution uniform "
+                "--output-dir ./output"
+            )
+        else:
+            example = (
+                f"python3 ub_tools.py traffic {collective} --host-count 8 "
+                f"--data-size 1GB --algorithm {next(iter(algorithms))} "
+                "--output-dir ./output"
+            )
         collective_parser = collectives.add_parser(
             collective,
             description=f"Generate an {display_name} traffic schedule.",
-            epilog=(
-                f"Example: python3 ub_tools.py traffic {collective} --host-count 8 "
-                f"--data-size 1GB --algorithm {next(iter(algorithms))} --output-dir ./output"
-            ),
+            epilog=f"Example: {example}",
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
         collective_parser.add_argument(
@@ -89,8 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
         collective_parser.add_argument(
             "--data-size",
             type=parse_data_size,
-            required=True,
-            help=f"complete {display_name} data object per rank (B, KB, MB, or GB)",
+            required=collective != "alltoallv",
+            help=(
+                f"complete {display_name} data object per rank (B, KB, MB, or GB); "
+                "not used with alltoallv matrix distribution"
+            ),
         )
         collective_parser.add_argument(
             "--algorithm", choices=algorithms, required=True, help="schedule algorithm"
@@ -111,6 +124,24 @@ def build_parser() -> argparse.ArgumentParser:
                 "--peers-per-phase",
                 type=int,
                 help="scatter peers grouped into each phase (default: 1)",
+            )
+        if collective == "alltoallv":
+            collective_parser.add_argument(
+                "--distribution",
+                choices=["matrix", "uniform", "random"],
+                required=True,
+                help="byte distribution source",
+            )
+            collective_parser.add_argument(
+                "--traffic-matrix", type=Path, help="CSV file containing an N x N byte matrix"
+            )
+            collective_parser.add_argument(
+                "--seed", type=int, help="deterministic seed for random distribution"
+            )
+            collective_parser.add_argument(
+                "--include-local",
+                action="store_true",
+                help="keep diagonal local copies (default: omitted)",
             )
         collective_parser.add_argument(
             "--phase-delay",
@@ -142,6 +173,10 @@ def main() -> int:
         group_layout=args.group_layout,
         placement_file=args.placement_file,
         peers_per_phase=getattr(args, "peers_per_phase", None),
+        distribution=getattr(args, "distribution", None),
+        traffic_matrix=getattr(args, "traffic_matrix", None),
+        seed=getattr(args, "seed", None),
+        include_local=getattr(args, "include_local", False),
         phase_delay=args.phase_delay,
         output_dir=args.output_dir,
     )

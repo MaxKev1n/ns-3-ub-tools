@@ -7,6 +7,7 @@ from .all_reduce.nhr import build_nhr_schedule
 from .all_reduce.recursive_hd import build_ar_rhd_schedule
 from .all_reduce.ring import build_ar_ring_schedule
 from .all_to_all.pairwise import build_a2a_pairwise_schedule
+from .all_to_all.pairwisev import build_a2a_pairwisev_from_byte_matrix
 from .all_to_all.scatter import build_a2a_scatter_schedule
 from .all_gather import (
     build_ag_nhr_schedule,
@@ -91,6 +92,12 @@ ALGORITHM_REGISTRY = (
         "a2a_scatter",
         build_a2a_scatter_schedule,
         (("preserve_total_bytes", False),),
+    ),
+    AlgorithmSpec(
+        "alltoallv",
+        "pairwise",
+        None,
+        build_a2a_pairwisev_from_byte_matrix,
     ),
 )
 

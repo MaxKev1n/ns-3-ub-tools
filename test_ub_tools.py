@@ -15,6 +15,11 @@ from traffic_maker.algorithms.all_gather import (
     build_ag_ring_schedule,
 )
 from traffic_maker.algorithms.all_to_all.pairwise import build_a2a_pairwise_schedule
+from traffic_maker.algorithms.all_to_all.pairwisev import (
+    build_a2a_pairwisev_from_byte_matrix,
+    build_random_byte_matrix,
+    build_uniform_byte_matrix,
+)
 from traffic_maker.algorithms.reduce_scatter import (
     build_rs_nhr_schedule,
     build_rs_recursive_halving_schedule,
@@ -374,6 +379,7 @@ class UbToolsCliTest(unittest.TestCase):
             ("allgather", "recursive-doubling", None),
             ("alltoall", "pairwise", "a2a_pairwise"),
             ("alltoall", "scatter", "a2a_scatter"),
+            ("alltoallv", "pairwise", None),
         }
         self.assertEqual(
             {(entry.collective, entry.name, entry.legacy_name) for entry in ALGORITHM_REGISTRY},
@@ -426,6 +432,101 @@ class UbToolsCliTest(unittest.TestCase):
         ]
         self.assertEqual(scatter_transfers, pairwise_transfers)
         self.assertEqual(len(scatter.phases), 2)
+
+    def test_alltoallv_uniform_and_random_distributions_preserve_each_row(self):
+        uniform = build_uniform_byte_matrix(4, 7)
+        random_a = build_random_byte_matrix(4, 7, seed=19)
+        random_b = build_random_byte_matrix(4, 7, seed=19)
+
+        self.assertEqual(uniform[0], [0, 3, 2, 2])
+        self.assertTrue(all(sum(row) == 7 for row in uniform))
+        self.assertTrue(all(row[rank] == 0 for rank, row in enumerate(uniform)))
+        self.assertEqual(random_a, random_b)
+        self.assertTrue(all(sum(row) == 7 for row in random_a))
+        self.assertTrue(all(row[rank] == 0 for rank, row in enumerate(random_a)))
+
+    def test_alltoallv_byte_matrix_sets_counts_and_remote_offsets(self):
+        matrix = [
+            [0, 2, 5],
+            [7, 0, 11],
+            [13, 17, 0],
+        ]
+        schedule = build_a2a_pairwisev_from_byte_matrix(matrix)
+        operations = {
+            (operation.rank, operation.send_to): operation
+            for phase in schedule.phases
+            for operation in phase.rank_ops
+        }
+
+        operation = operations[(0, 2)]
+        self.assertEqual(operation.tx_bytes, 5)
+        self.assertEqual(operation.tx_offsets, [2])
+        self.assertEqual(operation.tx_remote_offsets, [0])
+        self.assertEqual(operation.rx_bytes, 7)
+        self.assertEqual(operation.rx_offsets, [0])
+        self.assertEqual(operation.rx_remote_offsets, [0])
+
+    def test_alltoallv_cli_supports_matrix_uniform_and_random(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matrix = root / "matrix.csv"
+            matrix.write_text("0,2,5\n7,0,11\n13,17,0\n", encoding="utf-8")
+            commands = [
+                ("matrix", ["--traffic-matrix", str(matrix)]),
+                ("uniform", ["--data-size", "7B"]),
+                ("random", ["--data-size", "7B", "--seed", "19"]),
+            ]
+            for distribution, extra in commands:
+                with self.subTest(distribution=distribution):
+                    output_dir = root / distribution
+                    result = self.run_cli(
+                        "traffic", "alltoallv", "--host-count", "3", "--algorithm",
+                        "pairwise", "--distribution", distribution, "--output-dir",
+                        str(output_dir), *extra,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue((output_dir / "traffic.csv").exists())
+
+    def test_alltoallv_cli_rejects_invalid_distribution_inputs(self):
+        invalid_cases = [
+            ("matrix without file", ["--distribution", "matrix"], "traffic-matrix is required"),
+            (
+                "uniform without size",
+                ["--distribution", "uniform"],
+                "data-size is required",
+            ),
+            (
+                "random without seed",
+                ["--distribution", "random", "--data-size", "7B"],
+                "seed is required",
+            ),
+        ]
+        for name, extra, message in invalid_cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                result = self.run_cli(
+                    "traffic", "alltoallv", "--host-count", "3", "--algorithm",
+                    "pairwise", "--output-dir", str(Path(directory) / "case"), *extra,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+        invalid_matrices = {
+            "wrong shape": ("0,1\n1,0\n", "must be 3 x 3"),
+            "negative": ("0,1,2\n3,-1,4\n5,6,0\n", "negative byte count"),
+            "not integer": ("0,1,2\n3,x,4\n5,6,0\n", "integer byte counts"),
+        }
+        for name, (contents, message) in invalid_matrices.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                matrix = root / "matrix.csv"
+                matrix.write_text(contents, encoding="utf-8")
+                result = self.run_cli(
+                    "traffic", "alltoallv", "--host-count", "3", "--algorithm",
+                    "pairwise", "--distribution", "matrix", "--traffic-matrix",
+                    str(matrix), "--output-dir", str(root / "case"),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_independent_reduce_scatter_and_allgather_match_allreduce_phases(self):
         cases = [

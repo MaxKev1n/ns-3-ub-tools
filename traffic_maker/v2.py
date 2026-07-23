@@ -3,6 +3,11 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 from pathlib import Path
+from .algorithms.all_to_all.pairwisev import (
+    build_a2a_pairwisev_from_byte_matrix,
+    build_random_byte_matrix,
+    build_uniform_byte_matrix,
+)
 from .algorithms.registry import get_algorithm
 from .algorithms.writer import write_schedule_csv
 
@@ -10,7 +15,7 @@ from .algorithms.writer import write_schedule_csv
 @dataclass(frozen=True)
 class TrafficRequest:
     collective: str
-    data_size: int
+    data_size: int | None
     algorithm: str
     output_dir: Path
     host_count: int | None = None
@@ -18,6 +23,10 @@ class TrafficRequest:
     group_layout: str | None = None
     placement_file: Path | None = None
     peers_per_phase: int | None = None
+    distribution: str | None = None
+    traffic_matrix: Path | None = None
+    seed: int | None = None
+    include_local: bool = False
     phase_delay: str = "0ns"
 
 
@@ -108,12 +117,79 @@ def _resolve_rank_groups(request: TrafficRequest) -> list[list[int]]:
     raise ValueError("group-layout must be contiguous or interleaved")
 
 
+def _read_byte_matrix(path: Path) -> list[list[int]]:
+    try:
+        matrix_file = path.open(newline="", encoding="utf-8")
+    except OSError as error:
+        raise ValueError(f"cannot read traffic-matrix {path}: {error}") from error
+    matrix: list[list[int]] = []
+    with matrix_file:
+        for line_number, row in enumerate(csv.reader(matrix_file), start=1):
+            if not row:
+                raise ValueError(f"traffic-matrix line {line_number} must not be empty")
+            try:
+                values = [int(value) for value in row]
+            except ValueError as error:
+                raise ValueError(
+                    f"traffic-matrix line {line_number} must contain integer byte counts"
+                ) from error
+            if any(value < 0 for value in values):
+                raise ValueError(
+                    f"traffic-matrix line {line_number} contains a negative byte count"
+                )
+            matrix.append(values)
+    if not matrix:
+        raise ValueError("traffic-matrix must contain at least one row")
+    return matrix
+
+
+def _build_alltoallv_schedule(request: TrafficRequest, group_size: int):
+    distribution = request.distribution
+    if distribution not in {"matrix", "uniform", "random"}:
+        raise ValueError("distribution must be matrix, uniform, or random")
+    if distribution == "matrix":
+        if request.traffic_matrix is None:
+            raise ValueError("traffic-matrix is required with --distribution matrix")
+        if request.data_size is not None:
+            raise ValueError("data-size is not used with --distribution matrix")
+        if request.seed is not None:
+            raise ValueError("seed is only valid with --distribution random")
+        matrix = _read_byte_matrix(request.traffic_matrix)
+    else:
+        if request.traffic_matrix is not None:
+            raise ValueError("traffic-matrix is only valid with --distribution matrix")
+        if request.data_size is None or request.data_size <= 0:
+            raise ValueError(f"data-size is required with --distribution {distribution}")
+        if distribution == "uniform":
+            if request.seed is not None:
+                raise ValueError("seed is only valid with --distribution random")
+            matrix = build_uniform_byte_matrix(
+                group_size, request.data_size, include_local=request.include_local
+            )
+        else:
+            if request.seed is None:
+                raise ValueError("seed is required with --distribution random")
+            matrix = build_random_byte_matrix(
+                group_size,
+                request.data_size,
+                seed=request.seed,
+                include_local=request.include_local,
+            )
+    if len(matrix) != group_size:
+        raise ValueError(
+            f"traffic-matrix must be {group_size} x {group_size} for this group-size"
+        )
+    return build_a2a_pairwisev_from_byte_matrix(
+        matrix, include_local=request.include_local
+    )
+
+
 def write_traffic(request: TrafficRequest) -> Path:
     if request.host_count is not None and request.host_count <= 0:
         raise ValueError("host-count must be positive")
     if request.group_size is not None and request.group_size <= 0:
         raise ValueError("group-size must be positive")
-    if request.data_size <= 0:
+    if request.data_size is not None and request.data_size <= 0:
         raise ValueError("data-size must be positive")
     try:
         algorithm = get_algorithm(request.collective, request.algorithm)
@@ -125,7 +201,11 @@ def write_traffic(request: TrafficRequest) -> Path:
 
     rank_groups = _resolve_rank_groups(request)
     group_size = len(rank_groups[0])
-    if request.algorithm == "scatter":
+    if request.collective == "alltoallv":
+        if request.peers_per_phase is not None:
+            raise ValueError("peers-per-phase is only valid with --algorithm scatter")
+        schedule = _build_alltoallv_schedule(request, group_size)
+    elif request.algorithm == "scatter":
         peers_per_phase = 1 if request.peers_per_phase is None else request.peers_per_phase
         if not 1 <= peers_per_phase < group_size:
             raise ValueError("peers-per-phase must satisfy 1 <= K < group-size")
@@ -133,6 +213,8 @@ def write_traffic(request: TrafficRequest) -> Path:
     else:
         if request.peers_per_phase is not None:
             raise ValueError("peers-per-phase is only valid with --algorithm scatter")
+        if request.data_size is None:
+            raise ValueError("data-size is required")
         schedule = builder(group_size, request.data_size)
 
     output_path = request.output_dir / "traffic.csv"

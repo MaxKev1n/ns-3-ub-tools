@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from typing import IO, List, Sequence
 
 from ..schedule import Phase, RankOp, Schedule, pretty_print_schedule
@@ -15,6 +16,111 @@ def _validate_matrix(name: str, mat: Sequence[Sequence[int]], n: int) -> None:
 
 def _row_sum_bytes(counts_row: Sequence[int], unit_bytes: int) -> int:
     return int(sum(int(c) for c in counts_row) * int(unit_bytes))
+
+
+def _validate_byte_matrix(matrix: Sequence[Sequence[int]], rank_size: int) -> None:
+    _validate_matrix("traffic_matrix", matrix, rank_size)
+    for row_id, row in enumerate(matrix):
+        for column_id, value in enumerate(row):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(
+                    f"traffic_matrix[{row_id}][{column_id}] must be a non-negative integer"
+                )
+
+
+def _matrix_to_counts_and_displacements(
+    matrix: Sequence[Sequence[int]], *, include_local: bool
+) -> tuple[list[list[int]], list[list[int]]]:
+    rank_size = len(matrix)
+    counts = [list(map(int, row)) for row in matrix]
+    if not include_local:
+        for rank in range(rank_size):
+            counts[rank][rank] = 0
+    displacements: list[list[int]] = []
+    for row in counts:
+        offset = 0
+        row_displacements = []
+        for value in row:
+            row_displacements.append(offset)
+            offset += value
+        displacements.append(row_displacements)
+    return counts, displacements
+
+
+def build_uniform_byte_matrix(
+    rank_size: int, data_size: int, *, include_local: bool = False
+) -> list[list[int]]:
+    if rank_size <= 0:
+        raise ValueError("rank_size must be positive")
+    if data_size < 0:
+        raise ValueError("data_size must be non-negative")
+    if rank_size == 1 and not include_local:
+        return [[0] * rank_size for _ in range(rank_size)]
+    matrix = [[0] * rank_size for _ in range(rank_size)]
+    for rank in range(rank_size):
+        active_peers = [peer for peer in range(rank_size) if include_local or peer != rank]
+        base, remainder = divmod(data_size, len(active_peers))
+        for index, peer in enumerate(active_peers):
+            matrix[rank][peer] = base + (1 if index < remainder else 0)
+    return matrix
+
+
+def build_random_byte_matrix(
+    rank_size: int,
+    data_size: int,
+    *,
+    seed: int,
+    include_local: bool = False,
+) -> list[list[int]]:
+    if rank_size <= 0:
+        raise ValueError("rank_size must be positive")
+    if data_size < 0:
+        raise ValueError("data_size must be non-negative")
+    rng = random.Random(seed)
+    matrix = [[0] * rank_size for _ in range(rank_size)]
+    for rank in range(rank_size):
+        peers = [peer for peer in range(rank_size) if include_local or peer != rank]
+        if not peers:
+            continue
+        cuts = (
+            sorted(rng.sample(range(data_size + len(peers) - 1), len(peers) - 1))
+            if len(peers) > 1
+            else []
+        )
+        bounds = [-1, *cuts, data_size + len(peers) - 1]
+        parts = [bounds[index + 1] - bounds[index] - 1 for index in range(len(peers))]
+        rng.shuffle(peers)
+        for peer, value in zip(peers, parts):
+            matrix[rank][peer] = value
+    return matrix
+
+
+def build_a2a_pairwisev_from_byte_matrix(
+    matrix: Sequence[Sequence[int]], *, include_local: bool = False
+) -> Schedule:
+    rank_size = len(matrix)
+    _validate_byte_matrix(matrix, rank_size)
+    send_counts, send_displs = _matrix_to_counts_and_displacements(
+        matrix, include_local=include_local
+    )
+    recv_counts = [list(row) for row in zip(*send_counts)]
+    recv_displs = []
+    for row in recv_counts:
+        offset = 0
+        recv_displs.append([])
+        for value in row:
+            recv_displs[-1].append(offset)
+            offset += value
+    return build_a2a_pairwisev_schedule(
+        rank_size=rank_size,
+        send_counts=send_counts,
+        send_displs=send_displs,
+        recv_counts=recv_counts,
+        recv_displs=recv_displs,
+        send_unit_bytes=1,
+        recv_unit_bytes=1,
+        include_local_copy=include_local,
+    )
 
 
 def build_a2a_pairwisev_schedule(
