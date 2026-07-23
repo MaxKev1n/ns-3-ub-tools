@@ -32,6 +32,7 @@ from traffic_maker.algorithms.registry import (
     get_legacy_algorithm,
 )
 from traffic_maker.v2 import TrafficRequest, write_traffic
+from topology_source import load_topology_source, topology_summary
 
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -83,6 +84,52 @@ class UbToolsCliTest(unittest.TestCase):
             check=False,
         )
 
+    @staticmethod
+    def write_topology_sources(root: Path) -> dict[str, str]:
+        builder = root / "builder.py"
+        builder.write_text(
+            "from net_sim_builder import NetworkSimulationGraph\n"
+            "def build_topology():\n"
+            "    graph = NetworkSimulationGraph()\n"
+            "    graph.add_netisim_host(0, allocation_delay='1ns', forward_delay='0ns')\n"
+            "    graph.add_netisim_host(1, allocation_delay='1ns', forward_delay='0ns')\n"
+            "    graph.add_netisim_edge(0, 1, bandwidth='400Gbps', delay='20ns')\n"
+            "    return graph\n",
+            encoding="utf-8",
+        )
+        structured = {
+            "version": 1,
+            "defaults": {
+                "node": {"allocationDelay": "1ns", "forwardDelay": "0ns"},
+                "link": {"bandwidth": "400Gbps", "delay": "20ns"},
+            },
+            "nodeGroups": [{"name": "device", "type": "device", "count": 2}],
+            "groupConnections": [{"pattern": "fullMesh", "endpoints": [{"group": "device"}]}],
+        }
+        json_path = root / "topology.json"
+        json_path.write_text(json.dumps(structured), encoding="utf-8")
+        yaml_path = root / "topology.yaml"
+        import yaml
+        yaml_path.write_text(yaml.safe_dump(structured), encoding="utf-8")
+        csv_case = root / "csv-case"
+        csv_case.mkdir()
+        (csv_case / "node.csv").write_text(
+            "nodeId,nodeType,portNum,allocationDelay,forwardDelay,systemId\n"
+            "0,DEVICE,1,1ns,0ns,0\n1,DEVICE,1,1ns,0ns,0\n",
+            encoding="utf-8",
+        )
+        (csv_case / "topology.csv").write_text(
+            "nodeId1,portId1,nodeId2,portId2,bandwidth,delay\n"
+            "0,0,1,0,400Gbps,20ns\n",
+            encoding="utf-8",
+        )
+        return {
+            "python": f"{builder}:build_topology",
+            "json": str(json_path),
+            "yaml": str(yaml_path),
+            "csv": str(csv_case),
+        }
+
     def test_v1_cli_preserves_legacy_csv_bytes_for_non_divisible_three_rank_cases(self):
         for algorithm, expected in LEGACY_TRAFFIC_FIXTURES.items():
             with self.subTest(algorithm=algorithm), tempfile.TemporaryDirectory() as directory:
@@ -114,6 +161,61 @@ class UbToolsCliTest(unittest.TestCase):
                 traffic_files = list(Path(directory).glob("*/traffic.csv"))
                 self.assertEqual(len(traffic_files), 1)
                 self.assertEqual(traffic_files[0].read_bytes(), expected)
+
+    def test_topology_source_loader_normalizes_python_json_yaml_and_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sources = self.write_topology_sources(Path(directory))
+            summaries = {
+                name: topology_summary(load_topology_source(source))
+                for name, source in sources.items()
+            }
+
+        self.assertEqual(
+            set(tuple(sorted(summary.items())) for summary in summaries.values()),
+            {(('devices', 2), ('links', 1), ('nodes', 2), ('switches', 0))},
+        )
+
+    def test_topology_build_check_and_plot_share_the_source_loader(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = self.write_topology_sources(root)
+            case_path = root / "prepared"
+            check = self.run_cli("topology", "check", sources["json"])
+            build = self.run_cli(
+                "topology", "build", sources["python"], "--case-path", str(case_path),
+                "--no-cache",
+            )
+            plot_path = root / "topology.png"
+            plot = self.run_cli(
+                "topology", "plot", sources["csv"], "--output", str(plot_path)
+            )
+
+            self.assertEqual(check.returncode, 0, check.stderr)
+            self.assertEqual(json.loads(check.stdout)["nodes"], 2)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            self.assertTrue((case_path / "structured_topology.txt").is_file())
+            self.assertTrue((case_path / "compressed_routing.bin").is_file())
+            self.assertTrue((case_path / "structured_summary.json").is_file())
+            self.assertEqual(plot.returncode, 0, plot.stderr)
+            self.assertGreater(plot_path.stat().st_size, 0)
+
+    def test_topology_source_errors_are_actionable_and_check_writes_no_case(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            builder = root / "bad.py"
+            builder.write_text("def build_topology():\n    return object()\n", encoding="utf-8")
+            bad_type = self.run_cli(
+                "topology", "check", f"{builder}:build_topology"
+            )
+            missing_function = self.run_cli(
+                "topology", "check", f"{builder}:missing"
+            )
+
+            self.assertNotEqual(bad_type.returncode, 0)
+            self.assertIn("must produce NetworkSimulationGraph", bad_type.stderr)
+            self.assertNotEqual(missing_function.returncode, 0)
+            self.assertIn("function is not callable", missing_function.stderr)
+            self.assertEqual(list(root.glob("structured_*")), [])
 
     def test_allreduce_ring_writes_expected_two_rank_schedule(self):
         with tempfile.TemporaryDirectory() as directory:

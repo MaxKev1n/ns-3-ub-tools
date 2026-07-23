@@ -60,6 +60,15 @@ python3 ../ub_tools.py convert-simai /tmp/simai_flows.jsonl \
   --rank-map /tmp/rank_map.csv
 ```
 
+Topology preparation is available from the same v2 entry point. It accepts a Python builder,
+JSON/YAML topology, or an existing CSV case directory:
+
+```bash
+python3 ../ub_tools.py topology check ../examples/structured_2devices.yaml
+python3 ../ub_tools.py topology build ../examples/structured_2devices.yaml \
+  --case-path /tmp/structured-case --route-generation mixed
+```
+
 ### Build Traffic (Main CLI)
 
 The primary entry point is `build_traffic.py`, which generates a traffic schedule for a given collective algorithm.

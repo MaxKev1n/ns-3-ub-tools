@@ -10,6 +10,8 @@ from pathlib import Path
 from traffic_maker.algorithms.registry import algorithm_names, collective_names
 from traffic_maker.simai_flow_to_traffic import convert, read_jsonl, read_rank_map
 from traffic_maker.v2 import TrafficRequest, write_traffic
+from structured_case import prepare_structured_case
+from topology_source import load_topology_source, plot_topology_graph, topology_summary
 
 
 INTERFACE_VERSION = "v2"
@@ -92,6 +94,57 @@ def build_parser() -> argparse.ArgumentParser:
     simai_parser.add_argument("--op-type", default="URMA_WRITE", help="traffic.csv opType")
     simai_parser.add_argument("--priority", type=int, default=7, help="traffic.csv priority")
     simai_parser.add_argument("--delay", default="0ns", help="traffic.csv delay")
+
+    topology_parser = commands.add_parser(
+        "topology",
+        description="Build, validate, or plot a topology source.",
+        epilog="Example: python3 ub_tools.py topology check examples/structured_2devices.yaml",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    topology_parser.set_defaults(_current_parser=topology_parser)
+    topology_commands = topology_parser.add_subparsers(dest="topology_command")
+
+    topology_build = topology_commands.add_parser(
+        "build", description="Compile a topology source into a prepared structured case."
+    )
+    topology_build.set_defaults(_current_parser=topology_build)
+    topology_build.add_argument(
+        "source", help="input path.py:function, JSON/YAML file, or CSV case directory"
+    )
+    topology_build.add_argument(
+        "--case-path", type=Path, required=True, help="output prepared case directory"
+    )
+    topology_build.add_argument(
+        "--route-generation", choices=["full", "structured", "mixed"], default="mixed",
+        help="offline route generation strategy (default: mixed)",
+    )
+    topology_build.add_argument("--cache-dir", type=Path, help="route cache directory")
+    topology_build.add_argument("--no-cache", action="store_true", help="disable route cache")
+    topology_build.add_argument(
+        "--verify-routes", action="store_true", help="compare against complete routes"
+    )
+    topology_build.add_argument(
+        "--export-csv", type=Path, help="optional diagnostic CSV output directory"
+    )
+
+    topology_check = topology_commands.add_parser(
+        "check", description="Load and validate a topology source without preparing a case."
+    )
+    topology_check.set_defaults(_current_parser=topology_check)
+    topology_check.add_argument(
+        "source", help="input path.py:function, JSON/YAML file, or CSV case directory"
+    )
+
+    topology_plot = topology_commands.add_parser(
+        "plot", description="Plot the same normalized physical graph used by topology build."
+    )
+    topology_plot.set_defaults(_current_parser=topology_plot)
+    topology_plot.add_argument(
+        "source", help="input path.py:function, JSON/YAML file, or CSV case directory"
+    )
+    topology_plot.add_argument(
+        "--output", type=Path, required=True, help="output image path (for example topology.png)"
+    )
 
     for collective in collective_names():
         algorithms = algorithm_names(collective)
@@ -216,6 +269,37 @@ def main() -> int:
             f"traffic.csv written: {args.output} tasks={stats['tasks']} "
             f"phases={stats['phases']} collectives={stats['collectives']} "
             f"total_bytes={stats['total_bytes']}"
+        )
+        return 0
+    if args.command == "topology":
+        if args.topology_command is None:
+            args._current_parser.print_help(file=sys.stderr)
+            return 2
+        try:
+            graph = load_topology_source(args.source)
+            summary = topology_summary(graph)
+            if args.topology_command == "check":
+                print(json.dumps(summary, sort_keys=True))
+                return 0
+            if args.topology_command == "plot":
+                output = plot_topology_graph(graph, args.output)
+                print(f"topology plot written to: {output}")
+                return 0
+            prepared = prepare_structured_case(
+                graph,
+                args.case_path,
+                route_generation=args.route_generation,
+                use_cache=not args.no_cache,
+                cache_dir=args.cache_dir,
+                export_dir=args.export_csv,
+                verify_routes=args.verify_routes,
+            )
+        except (ImportError, OSError, TypeError, ValueError) as error:
+            parser.error(str(error))
+        print(
+            f"structured case prepared: {prepared.case_path} "
+            f"nodes={summary['nodes']} links={summary['links']} "
+            f"route-generation={prepared.compile_result.route_generation}"
         )
         return 0
     if args.collective is None:

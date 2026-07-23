@@ -104,6 +104,19 @@ python3 ub_tools.py convert-simai /tmp/simai_flows.jsonl \
   --output ./case/traffic.csv --rank-map /tmp/rank_map.csv --host-count 8
 ```
 
+Topology sources use one normalized graph path for validation, preparation, and plotting:
+
+```bash
+python3 ub_tools.py topology check examples/structured_2devices.yaml
+python3 ub_tools.py topology build examples/structured_2devices.yaml \
+  --case-path ./case --route-generation mixed
+python3 ub_tools.py topology plot examples/structured_2devices.yaml \
+  --output ./case/topology.png
+```
+
+The source can also be `path.py:function` or a directory containing `node.csv` and `topology.csv`.
+`topology check` and `topology plot` do not prepare or start ns-3.
+
 ```bash
 python3 ub_tools.py traffic allreduce \
   --data-size 1MB \
