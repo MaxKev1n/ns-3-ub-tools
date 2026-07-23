@@ -55,10 +55,12 @@ Use the v2 entry point to import an existing SimAI flow JSONL export. This prese
 flow dependencies and optional collective overlap behavior; it does not choose a collective algorithm:
 
 ```bash
-python3 ../ub_tools.py convert-simai /tmp/simai_flows.jsonl \
+python3 ../ub_tools.py traffic convert-simai /tmp/simai_flows.jsonl \
   --output /tmp/simai-case/traffic.csv --host-count 8 \
   --rank-map /tmp/rank_map.csv
 ```
+
+Existing output is preserved by default. Pass `--overwrite` only to replace it intentionally.
 
 Topology preparation is available from the same v2 entry point. It accepts a Python builder,
 JSON/YAML topology, or an existing CSV case directory:
@@ -66,7 +68,7 @@ JSON/YAML topology, or an existing CSV case directory:
 ```bash
 python3 ../ub_tools.py topology check ../examples/structured_2devices.yaml
 python3 ../ub_tools.py topology build ../examples/structured_2devices.yaml \
-  --case-path /tmp/structured-case --route-generation mixed
+  --output-dir /tmp/structured-case --route-generation mixed
 ```
 
 Use `case show` for a read-only summary and `case check` to validate required files and structured
@@ -76,6 +78,9 @@ routing checksums. Neither command starts ns-3 or rewrites the case:
 python3 ../ub_tools.py case show /tmp/structured-case
 python3 ../ub_tools.py case check /tmp/structured-case --json
 ```
+
+`case check` expects the complete runnable directory, including `network_attribute.txt` and
+`traffic.csv`; CSV cases additionally require `routing_table.csv`.
 
 ### Build Traffic (Main CLI)
 

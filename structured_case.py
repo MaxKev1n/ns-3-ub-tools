@@ -774,3 +774,4 @@ def export_structured_config(network, compile_result, output_dir):
                 ])
 
     _write_json_atomic(output_path / "structured_summary.json", _summary_data(compile_result))
+    return output_path

@@ -100,21 +100,26 @@ Existing SimAI flow exports use a separate conversion command. It imports the fl
 select a new collective algorithm:
 
 ```bash
-python3 ub_tools.py convert-simai /tmp/simai_flows.jsonl \
+python3 ub_tools.py traffic convert-simai /tmp/simai_flows.jsonl \
   --output ./case/traffic.csv --rank-map /tmp/rank_map.csv --host-count 8
 ```
+
+The command refuses to replace an existing `traffic.csv`; add `--overwrite` only when replacement is
+intentional.
 
 Topology sources use one normalized graph path for validation, preparation, and plotting:
 
 ```bash
 python3 ub_tools.py topology check examples/structured_2devices.yaml
 python3 ub_tools.py topology build examples/structured_2devices.yaml \
-  --case-path ./case --route-generation mixed
+  --output-dir ./case --route-generation mixed
 python3 ub_tools.py topology plot examples/structured_2devices.yaml \
   --output ./case/topology.png
 ```
 
-The source can also be `path.py:function` or a directory containing `node.csv` and `topology.csv`.
+The source can also be `path.py` (which calls `build_topology()`), `path.py:function`, or a directory
+containing `node.csv` and `topology.csv`. Add `--case-format csv` when an explicit CSV case is needed;
+structured output is the default. Build and plot commands refuse to replace their output files.
 `topology check` and `topology plot` do not prepare or start ns-3.
 
 Prepared cases can be inspected without running the simulator:
@@ -123,6 +128,10 @@ Prepared cases can be inspected without running the simulator:
 python3 ub_tools.py case show ./case
 python3 ub_tools.py case check ./case --json
 ```
+
+`case show` can summarize topology artifacts before a case is complete. `case check` verifies a
+runnable directory: every case needs `network_attribute.txt` and `traffic.csv`; CSV cases also need
+`routing_table.csv`, and optional routing rule files must be supplied in valid groups.
 
 After a simulation run, parse its `runlog/` explicitly into a separate analysis directory:
 
@@ -177,23 +186,24 @@ nodes and links. The parent repository includes `scratch/structured_topo_example
 an internal four-device FullMesh with a two-switch external network and exposes `build_topology()`.
 Use that checked-in builder as the minimal working example instead of duplicating it here.
 
-Prepare the simulation directory from the repository root:
+Prepare the simulation directory from the repository root with the unified v2 entry point:
 
 ```bash
-python3 scratch/ns-3-ub-tools/prepare_structured_case.py \
-  scratch/structured_topo_example.py:build_topology \
-  --case-path path/to/case
+python3 scratch/ns-3-ub-tools/ub_tools.py topology build \
+  scratch/structured_topo_example.py \
+  --output-dir path/to/case
 ```
 
 The command writes `structured_topology.txt`, `compressed_routing.bin`, and
 `structured_summary.json` and then exits. The case
 directory also supplies `network_attribute.txt`, `traffic.csv`, and an optional
 `transport_channel.csv`. Its `node.csv`, `topology.csv`, and `routing_table.csv` are not read in this
-mode. `--route-generation=full|structured|mixed` selects how the offline compiler obtains route
+mode. `--route-generation full|structured|mixed` selects how the offline compiler obtains route
 candidates. The default `mixed` strategy uses verified structure where possible and derives the
 remaining candidates from the physical graph. `full` derives every candidate from the graph for
-compatibility and validation. `structured` requires complete verified structure coverage. The old
-`--routing-mode=table|rule|mixed` spelling remains accepted as a hidden compatibility alias.
+compatibility and validation. `structured` requires complete verified structure coverage.
+`prepare_structured_case.py` remains available as the earlier structured-development adapter, but it
+is not the v2 user entry point.
 
 Run the prepared directory independently:
 

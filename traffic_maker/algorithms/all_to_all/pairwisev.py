@@ -138,9 +138,8 @@ def build_a2a_pairwisev_schedule(
     send_unit_bytes = int(send_unit_bytes)
     recv_unit_bytes = int(recv_unit_bytes)
 
-    if rank_size <= 1:
-        return Schedule(algo="a2a_pairwisev", rank_size=rank_size, total_bytes=0, n_steps=0, phases=[], block_sizes=None)
-
+    if rank_size <= 0:
+        raise ValueError("rank_size must be positive")
     if send_unit_bytes <= 0 or recv_unit_bytes <= 0:
         raise ValueError("send_unit_bytes/recv_unit_bytes must be positive")
 
@@ -148,6 +147,15 @@ def build_a2a_pairwisev_schedule(
     _validate_matrix("send_displs", send_displs, rank_size)
     _validate_matrix("recv_counts", recv_counts, rank_size)
     _validate_matrix("recv_displs", recv_displs, rank_size)
+    for source in range(rank_size):
+        for destination in range(rank_size):
+            sent = int(send_counts[source][destination]) * send_unit_bytes
+            received = int(recv_counts[destination][source]) * recv_unit_bytes
+            if sent != received:
+                raise ValueError(
+                    "send/recv byte mismatch for "
+                    f"source {source}, destination {destination}: {sent} != {received}"
+                )
 
     max_send_bytes = max(_row_sum_bytes(send_counts[r], send_unit_bytes) for r in range(rank_size))
     max_recv_bytes = max(_row_sum_bytes(recv_counts[r], recv_unit_bytes) for r in range(rank_size))

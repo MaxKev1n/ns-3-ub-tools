@@ -144,6 +144,8 @@ def _read_byte_matrix(path: Path) -> list[list[int]]:
 
 
 def _build_alltoallv_schedule(request: TrafficRequest, group_size: int):
+    if group_size == 1 and not request.include_local:
+        raise ValueError("single-rank AllToAllV requires --include-local")
     distribution = request.distribution
     if distribution not in {"matrix", "uniform", "random"}:
         raise ValueError("distribution must be matrix, uniform, or random")

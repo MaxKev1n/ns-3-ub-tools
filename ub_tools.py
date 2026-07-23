@@ -11,7 +11,11 @@ from pathlib import Path
 from traffic_maker.algorithms.registry import algorithm_names, collective_names
 from traffic_maker.simai_flow_to_traffic import convert, read_jsonl, read_rank_map
 from traffic_maker.v2 import TrafficRequest, write_traffic
-from structured_case import prepare_structured_case
+from structured_case import (
+    compile_structured_routes,
+    export_structured_config,
+    prepare_structured_case,
+)
 from case_inspector import check_case, inspect_case
 from topology_source import load_topology_source, plot_topology_graph, topology_summary
 from trace_analysis.api import parse_trace_case
@@ -19,6 +23,30 @@ from trace_analysis.api import parse_trace_case
 
 INTERFACE_VERSION = "v2"
 TOOLS_VERSION = "2.0.0"
+
+STRUCTURED_OUTPUT_FILES = (
+    "structured_topology.txt",
+    "compressed_routing.bin",
+    "structured_summary.json",
+)
+CSV_OUTPUT_FILES = (
+    "node.csv",
+    "topology.csv",
+    "routing_table.csv",
+    "routing_port_groups.csv",
+    "routing_rules.csv",
+    "routing_rule_ranges.csv",
+    "routing_topology_rules.csv",
+    "structured_summary.json",
+)
+
+
+def require_available_outputs(output_dir: Path, names: tuple[str, ...]) -> None:
+    existing = [str(output_dir / name) for name in names if (output_dir / name).exists()]
+    if existing:
+        raise ValueError(
+            f"output already exists: {', '.join(existing)}; choose a new output directory"
+        )
 
 
 def parse_data_size(value: str) -> int:
@@ -67,11 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
     traffic_parser.set_defaults(_current_parser=traffic_parser)
     collectives = traffic_parser.add_subparsers(dest="collective")
 
-    simai_parser = commands.add_parser(
+    simai_parser = collectives.add_parser(
         "convert-simai",
-        description="Convert SimAI flow JSONL into an existing ns-3-ub traffic.csv.",
+        description="Convert SimAI flow JSONL into an ns-3-ub traffic.csv.",
         epilog=(
-            "Example: python3 ub_tools.py convert-simai flows.jsonl "
+            "Example: python3 ub_tools.py traffic convert-simai flows.jsonl "
             "--output ./case/traffic.csv --host-count 8"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -111,14 +139,24 @@ def build_parser() -> argparse.ArgumentParser:
     topology_commands = topology_parser.add_subparsers(dest="topology_command")
 
     topology_build = topology_commands.add_parser(
-        "build", description="Compile a topology source into a prepared structured case."
+        "build",
+        description="Compile a topology source into a prepared case.",
+        epilog=(
+            "Example: python3 ub_tools.py topology build topology.py "
+            "--output-dir ./case"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     topology_build.set_defaults(_current_parser=topology_build)
     topology_build.add_argument(
-        "source", help="input path.py:function, JSON/YAML file, or CSV case directory"
+        "source", help="input path.py, path.py:function, JSON/YAML file, or CSV case directory"
     )
     topology_build.add_argument(
-        "--case-path", type=Path, required=True, help="output prepared case directory"
+        "--output-dir", type=Path, required=True, help="output prepared case directory"
+    )
+    topology_build.add_argument(
+        "--case-format", choices=["structured", "csv"], default="structured",
+        help="output case format (default: structured)",
     )
     topology_build.add_argument(
         "--route-generation", choices=["full", "structured", "mixed"], default="mixed",
@@ -134,19 +172,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     topology_check = topology_commands.add_parser(
-        "check", description="Load and validate a topology source without preparing a case."
+        "check",
+        description="Load and validate a topology source without preparing a case.",
+        epilog="Example: python3 ub_tools.py topology check topology.py",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     topology_check.set_defaults(_current_parser=topology_check)
     topology_check.add_argument(
-        "source", help="input path.py:function, JSON/YAML file, or CSV case directory"
+        "source", help="input path.py, path.py:function, JSON/YAML file, or CSV case directory"
     )
 
     topology_plot = topology_commands.add_parser(
-        "plot", description="Plot the same normalized physical graph used by topology build."
+        "plot",
+        description="Plot the same normalized physical graph used by topology build.",
+        epilog=(
+            "Example: python3 ub_tools.py topology plot topology.py "
+            "--output topology.png"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     topology_plot.set_defaults(_current_parser=topology_plot)
     topology_plot.add_argument(
-        "source", help="input path.py:function, JSON/YAML file, or CSV case directory"
+        "source", help="input path.py, path.py:function, JSON/YAML file, or CSV case directory"
     )
     topology_plot.add_argument(
         "--output", type=Path, required=True, help="output image path (for example topology.png)"
@@ -164,7 +211,12 @@ def build_parser() -> argparse.ArgumentParser:
         ("show", "show a case summary"),
         ("check", "validate case files and routing artifacts"),
     ):
-        command = case_commands.add_parser(name, description=description)
+        command = case_commands.add_parser(
+            name,
+            description=description,
+            epilog=f"Example: python3 ub_tools.py case {name} ./case",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
         command.set_defaults(_current_parser=command)
         command.add_argument("case_path", type=Path, help="prepared case directory")
         command.add_argument("--json", action="store_true", help="print the summary as JSON")
@@ -178,7 +230,13 @@ def build_parser() -> argparse.ArgumentParser:
     trace_parser.set_defaults(_current_parser=trace_parser)
     trace_commands = trace_parser.add_subparsers(dest="trace_command")
     trace_parse = trace_commands.add_parser(
-        "parse", description="Parse runlog traces into task and throughput CSV files."
+        "parse",
+        description="Parse runlog traces into task and throughput CSV files.",
+        epilog=(
+            "Example: python3 ub_tools.py trace parse ./case "
+            "--output-dir ./analysis"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     trace_parse.set_defaults(_current_parser=trace_parse)
     trace_parse.add_argument("case_path", type=Path, help="input case containing traffic.csv and runlog")
@@ -291,7 +349,7 @@ def main() -> int:
     if args.command is None:
         parser.print_help(file=sys.stderr)
         return 2
-    if args.command == "convert-simai":
+    if args.command == "traffic" and args.collective == "convert-simai":
         try:
             if args.host_count is not None and args.host_count <= 0:
                 raise ValueError("host-count must be positive")
@@ -333,21 +391,41 @@ def main() -> int:
                 output = plot_topology_graph(graph, args.output)
                 print(f"topology plot written to: {output}")
                 return 0
-            prepared = prepare_structured_case(
-                graph,
-                args.case_path,
-                route_generation=args.route_generation,
-                use_cache=not args.no_cache,
-                cache_dir=args.cache_dir,
-                export_dir=args.export_csv,
-                verify_routes=args.verify_routes,
-            )
+            output_dir = args.output_dir
+            if args.case_format == "csv":
+                if args.export_csv is not None:
+                    raise ValueError("--export-csv cannot be combined with --case-format csv")
+                require_available_outputs(output_dir, CSV_OUTPUT_FILES)
+                compile_result = compile_structured_routes(
+                    graph,
+                    route_generation=args.route_generation,
+                    use_cache=not args.no_cache,
+                    cache_dir=args.cache_dir,
+                )
+                export_structured_config(graph, compile_result, output_dir)
+                effective_route_generation = compile_result.route_generation
+            else:
+                require_available_outputs(output_dir, STRUCTURED_OUTPUT_FILES)
+                if args.export_csv is not None:
+                    if args.export_csv.expanduser().resolve() == output_dir.expanduser().resolve():
+                        raise ValueError("--export-csv must differ from --output-dir")
+                    require_available_outputs(args.export_csv, CSV_OUTPUT_FILES)
+                prepared = prepare_structured_case(
+                    graph,
+                    output_dir,
+                    route_generation=args.route_generation,
+                    use_cache=not args.no_cache,
+                    cache_dir=args.cache_dir,
+                    export_dir=args.export_csv,
+                    verify_routes=args.verify_routes,
+                )
+                effective_route_generation = prepared.compile_result.route_generation
         except (ImportError, OSError, TypeError, ValueError) as error:
             parser.error(str(error))
         print(
-            f"structured case prepared: {prepared.case_path} "
+            f"{args.case_format} case prepared: {output_dir} "
             f"nodes={summary['nodes']} links={summary['links']} "
-            f"route-generation={prepared.compile_result.route_generation}"
+            f"route-generation={effective_route_generation}"
         )
         return 0
     if args.command == "case":
@@ -367,6 +445,19 @@ def main() -> int:
             )
             if "trafficTasks" in result:
                 print(f"traffic tasks={result['trafficTasks']}")
+            routing = result.get("routing", {})
+            if "routingTableRows" in routing:
+                print(f"routing table rows={routing['routingTableRows']}")
+            elif routing:
+                compressed = routing.get("compressedRouting") or {}
+                print(
+                    f"routing generation={routing.get('routeGeneration')} "
+                    f"table-lookups={routing.get('tableLookupCount')} "
+                    f"rules={routing.get('routingRuleCount')} "
+                    f"range-rules={routing.get('routingRangeRuleCount')} "
+                    f"topology-rules={routing.get('topologyRuleCount')} "
+                    f"compressed-bytes={compressed.get('bytes')}"
+                )
             if args.case_command == "check":
                 print("case check: valid")
         return 0
@@ -406,7 +497,7 @@ def main() -> int:
     )
     try:
         output_path = write_traffic(request)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
     print(f"traffic.csv written to: {output_path}")
     return 0

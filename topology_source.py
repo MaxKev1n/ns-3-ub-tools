@@ -11,10 +11,10 @@ from structured_topology import load_structured_topology
 
 
 def _load_python_builder(reference: str):
-    try:
+    if ":" in reference:
         source, function_name = reference.rsplit(":", 1)
-    except ValueError as error:
-        raise ValueError("Python topology source must use path.py:function format") from error
+    else:
+        source, function_name = reference, "build_topology"
     source_path = Path(source).expanduser().resolve()
     if not source_path.is_file():
         raise ValueError(f"topology builder file does not exist: {source_path}")
@@ -49,7 +49,8 @@ def _require_graph(graph, source: str) -> NetworkSimulationGraph:
 def load_topology_source(source: str | Path) -> NetworkSimulationGraph:
     """Load Python, JSON/YAML, or an existing node.csv/topology.csv case."""
     source_text = str(source)
-    if ":" in source_text and Path(source_text.split(":", 1)[0]).suffix == ".py":
+    python_path = source_text.rsplit(":", 1)[0] if ":" in source_text else source_text
+    if Path(python_path).suffix == ".py":
         try:
             graph = _load_python_builder(source_text)()
         except Exception as error:
@@ -65,7 +66,9 @@ def load_topology_source(source: str | Path) -> NetworkSimulationGraph:
         return _require_graph(load_structured_topology(source_path), source_text)
     if source_path.name == "node.csv":
         return _require_graph(load_case_topology(source_path.parent), source_text)
-    raise ValueError("topology source must be path.py:function, JSON/YAML, or a CSV case directory")
+    raise ValueError(
+        "topology source must be path.py, path.py:function, JSON/YAML, or a CSV case directory"
+    )
 
 
 def topology_summary(graph: NetworkSimulationGraph) -> dict[str, int]:
@@ -102,6 +105,8 @@ def plot_topology_graph(graph: NetworkSimulationGraph, output_path: str | Path) 
     import networkx as nx
 
     output = Path(output_path).expanduser().resolve()
+    if output.exists():
+        raise ValueError(f"plot output already exists: {output}; choose a new output path")
     plotted = build_plot_graph(graph)
     positions = nx.spring_layout(plotted, seed=7)
     colors = [

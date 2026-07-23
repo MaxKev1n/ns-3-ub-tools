@@ -87,6 +87,15 @@ class UbToolsCliTest(unittest.TestCase):
         )
 
     @staticmethod
+    def write_shared_case_files(case: Path) -> None:
+        (case / "network_attribute.txt").write_text("", encoding="utf-8")
+        (case / "traffic.csv").write_text(
+            "taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\n"
+            "0,0,1,8,URMA_WRITE,7,0ns,0,\n",
+            encoding="utf-8",
+        )
+
+    @staticmethod
     def write_topology_sources(root: Path) -> dict[str, str]:
         builder = root / "builder.py"
         builder.write_text(
@@ -184,7 +193,7 @@ class UbToolsCliTest(unittest.TestCase):
             case_path = root / "prepared"
             check = self.run_cli("topology", "check", sources["json"])
             build = self.run_cli(
-                "topology", "build", sources["python"], "--case-path", str(case_path),
+                "topology", "build", sources["python"], "--output-dir", str(case_path),
                 "--no-cache",
             )
             plot_path = root / "topology.png"
@@ -203,10 +212,72 @@ class UbToolsCliTest(unittest.TestCase):
                 "--algorithm", "ring", "--output-dir", str(case_path),
             )
             self.assertEqual(traffic.returncode, 0, traffic.stderr)
+            (case_path / "network_attribute.txt").write_text("", encoding="utf-8")
             prepared_check = self.run_cli("case", "check", str(case_path))
             self.assertEqual(prepared_check.returncode, 0, prepared_check.stderr)
             self.assertEqual(plot.returncode, 0, plot.stderr)
             self.assertGreater(plot_path.stat().st_size, 0)
+
+    def test_topology_build_accepts_default_python_builder_and_csv_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = self.write_topology_sources(root)
+            builder_path = sources["python"].split(":", 1)[0]
+            output_dir = root / "csv-output"
+
+            result = self.run_cli(
+                "topology", "build", builder_path, "--output-dir", str(output_dir),
+                "--case-format", "csv", "--no-cache",
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((output_dir / "node.csv").is_file())
+            self.assertTrue((output_dir / "topology.csv").is_file())
+            self.assertTrue((output_dir / "routing_table.csv").is_file())
+            self.assertFalse((output_dir / "structured_topology.txt").exists())
+            self.write_shared_case_files(output_dir)
+            checked = self.run_cli("case", "check", str(output_dir), "--json")
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(json.loads(checked.stdout)["format"], "csv")
+
+    def test_topology_build_and_plot_refuse_to_overwrite_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = self.write_topology_sources(root)
+            output_dir = root / "prepared"
+            output_dir.mkdir()
+            topology_path = output_dir / "structured_topology.txt"
+            topology_path.write_text("owned by user\n", encoding="utf-8")
+
+            build = self.run_cli(
+                "topology", "build", sources["json"], "--output-dir", str(output_dir),
+                "--no-cache",
+            )
+            self.assertNotEqual(build.returncode, 0)
+            self.assertIn("output already exists", build.stderr)
+            self.assertEqual(topology_path.read_text(encoding="utf-8"), "owned by user\n")
+
+            plot_path = root / "topology.png"
+            plot_path.write_text("owned by user\n", encoding="utf-8")
+            plot = self.run_cli(
+                "topology", "plot", sources["json"], "--output", str(plot_path)
+            )
+            self.assertNotEqual(plot.returncode, 0)
+            self.assertIn("plot output already exists", plot.stderr)
+            self.assertEqual(plot_path.read_text(encoding="utf-8"), "owned by user\n")
+
+    def test_topology_build_rejects_export_csv_into_the_structured_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = self.write_topology_sources(root)
+            output_dir = root / "prepared"
+            result = self.run_cli(
+                "topology", "build", sources["json"], "--output-dir", str(output_dir),
+                "--export-csv", str(output_dir), "--no-cache",
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("must differ from --output-dir", result.stderr)
+            self.assertFalse((output_dir / "structured_topology.txt").exists())
 
     def test_topology_source_errors_are_actionable_and_check_writes_no_case(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -256,6 +327,12 @@ class UbToolsCliTest(unittest.TestCase):
             root = Path(directory)
             sources = self.write_topology_sources(root)
             csv_case = Path(sources["csv"])
+            self.write_shared_case_files(csv_case)
+            (csv_case / "routing_table.csv").write_text(
+                "nodeId,dstNodeId,dstPortId,outPorts,metrics\n"
+                "0,1,0,0,1\n1,0,0,0,1\n",
+                encoding="utf-8",
+            )
             csv_case_hash_before = {
                 path.name: path.read_bytes() for path in sorted(csv_case.iterdir())
             }
@@ -271,10 +348,11 @@ class UbToolsCliTest(unittest.TestCase):
 
             structured_case = root / "structured-case"
             build = self.run_cli(
-                "topology", "build", sources["json"], "--case-path",
+                "topology", "build", sources["json"], "--output-dir",
                 str(structured_case), "--no-cache",
             )
             self.assertEqual(build.returncode, 0, build.stderr)
+            self.write_shared_case_files(structured_case)
             structured_hash_before = {
                 path.name: path.read_bytes() for path in sorted(structured_case.iterdir())
             }
@@ -303,10 +381,11 @@ class UbToolsCliTest(unittest.TestCase):
             sources = self.write_topology_sources(root)
             case_path = root / "structured"
             build = self.run_cli(
-                "topology", "build", sources["json"], "--case-path", str(case_path),
+                "topology", "build", sources["json"], "--output-dir", str(case_path),
                 "--no-cache",
             )
             self.assertEqual(build.returncode, 0, build.stderr)
+            self.write_shared_case_files(case_path)
             summary = json.loads((case_path / "structured_summary.json").read_text())
             summary["protocolVersion"] = -1
             (case_path / "structured_summary.json").write_text(
@@ -315,6 +394,46 @@ class UbToolsCliTest(unittest.TestCase):
             bad_version = self.run_cli("case", "check", str(case_path))
             self.assertNotEqual(bad_version.returncode, 0)
             self.assertIn("protocolVersion", bad_version.stderr)
+
+    def test_case_show_reports_routes_and_check_rejects_bad_node_references(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = self.write_topology_sources(root)
+            case = Path(sources["csv"])
+            (case / "routing_table.csv").write_text(
+                "nodeId,dstNodeId,dstPortId,outPorts,metrics\n"
+                "0,1,0,0,1\n",
+                encoding="utf-8",
+            )
+            show = self.run_cli("case", "show", str(case), "--json")
+            self.assertEqual(show.returncode, 0, show.stderr)
+            self.assertEqual(json.loads(show.stdout)["routing"]["routingTableRows"], 1)
+            human_show = self.run_cli("case", "show", str(case))
+            self.assertEqual(human_show.returncode, 0, human_show.stderr)
+            self.assertIn("routing table rows=1", human_show.stdout)
+
+            (case / "network_attribute.txt").write_text("", encoding="utf-8")
+
+            (case / "traffic.csv").write_text(
+                "taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\n"
+                "0,9,1,8,URMA_WRITE,7,0ns,0,\n",
+                encoding="utf-8",
+            )
+            bad_traffic = self.run_cli("case", "check", str(case))
+            self.assertNotEqual(bad_traffic.returncode, 0)
+            self.assertIn("traffic.csv:2", bad_traffic.stderr)
+            self.assertIn("unknown sourceNodeId 9", bad_traffic.stderr)
+
+            self.write_shared_case_files(case)
+            (case / "routing_table.csv").write_text(
+                "nodeId,dstNodeId,dstPortId,outPorts,metrics\n"
+                "0,1,0,9,1\n",
+                encoding="utf-8",
+            )
+            bad_route = self.run_cli("case", "check", str(case))
+            self.assertNotEqual(bad_route.returncode, 0)
+            self.assertIn("routing_table.csv:2", bad_route.stderr)
+            self.assertIn("out port 9", bad_route.stderr)
 
     def test_case_check_accepts_legacy_structured_protocol_without_v4_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -326,6 +445,7 @@ class UbToolsCliTest(unittest.TestCase):
                 "LINKS 1\n0 0 1 0 400Gbps 10ns\nEND\n",
                 encoding="utf-8",
             )
+            self.write_shared_case_files(case)
             result = self.run_cli("case", "check", str(case), "--json")
 
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -767,11 +887,59 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertEqual(len(local_rows), 2)
             self.assertEqual({row["phaseId"] for row in local_rows}, {"0"})
 
+    def test_alltoallv_single_rank_local_copy_is_emitted_as_a_self_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "case"
+            result = self.run_cli(
+                "traffic", "alltoallv", "--host-count", "1", "--data-size", "4B",
+                "--algorithm", "pairwise", "--distribution", "uniform",
+                "--include-local", "--output-dir", str(output_dir),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["sourceNodeId"], "0")
+            self.assertEqual(rows[0]["destNodeId"], "0")
+            self.assertEqual(rows[0]["dataSize(Byte)"], "4")
+
+    def test_alltoallv_single_rank_requires_include_local(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_cli(
+                "traffic", "alltoallv", "--host-count", "1", "--data-size", "4B",
+                "--algorithm", "pairwise", "--distribution", "uniform",
+                "--output-dir", str(Path(directory) / "case"),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("single-rank AllToAllV requires --include-local", result.stderr)
+
+    def test_case_check_requires_runner_inputs_and_rule_file_pairs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = self.write_topology_sources(root)
+            case = Path(sources["csv"])
+            missing = self.run_cli("case", "check", str(case))
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("network_attribute.txt", missing.stderr)
+            self.assertIn("traffic.csv", missing.stderr)
+            self.assertIn("routing_table.csv", missing.stderr)
+
+            self.write_shared_case_files(case)
+            (case / "routing_table.csv").write_text(
+                "nodeId,dstNodeId,dstPortId,outPorts,metrics\n"
+                "0,1,0,0,1\n1,0,0,0,1\n",
+                encoding="utf-8",
+            )
+            (case / "routing_port_groups.csv").write_text("nodeId,groupId,ports\n", encoding="utf-8")
+            unmatched = self.run_cli("case", "check", str(case))
+            self.assertNotEqual(unmatched.returncode, 0)
+            self.assertIn("routing_port_groups.csv and routing_rules.csv", unmatched.stderr)
+
     def test_alltoallv_local_receive_bytes_use_receive_counts_and_units(self):
         schedule = build_a2a_pairwisev_schedule(
             rank_size=2,
-            send_counts=[[2, 1], [1, 2]],
-            send_displs=[[0, 2], [0, 1]],
+            send_counts=[[12, 8], [6, 10]],
+            send_displs=[[0, 12], [0, 6]],
             recv_counts=[[6, 3], [4, 5]],
             recv_displs=[[0, 6], [0, 4]],
             send_unit_bytes=1,
@@ -780,6 +948,19 @@ class UbToolsCliTest(unittest.TestCase):
         )
         local = schedule.phases[0].rank_ops
         self.assertEqual([operation.rx_bytes for operation in local], [12, 10])
+
+    def test_alltoallv_rejects_inconsistent_send_and_receive_bytes(self):
+        with self.assertRaisesRegex(ValueError, "send/recv byte mismatch"):
+            build_a2a_pairwisev_schedule(
+                rank_size=2,
+                send_counts=[[0, 2], [3, 0]],
+                send_displs=[[0, 0], [0, 3]],
+                recv_counts=[[0, 3], [1, 0]],
+                recv_displs=[[0, 0], [0, 3]],
+                send_unit_bytes=1,
+                recv_unit_bytes=1,
+                include_local_copy=False,
+            )
 
     def test_alltoallv_cli_supports_matrix_uniform_and_random(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -860,7 +1041,7 @@ class UbToolsCliTest(unittest.TestCase):
                 cwd=REPO_ROOT, capture_output=True, text=True, check=False,
             )
             v2 = self.run_cli(
-                "convert-simai", str(flow_file), "--output", str(v2_output),
+                "traffic", "convert-simai", str(flow_file), "--output", str(v2_output),
                 "--rank-map", str(rank_map), "--host-count", "4",
             )
             self.assertEqual(v1.returncode, 0, v1.stderr)
@@ -884,7 +1065,7 @@ class UbToolsCliTest(unittest.TestCase):
             )
             overlap_output = root / "overlap.csv"
             overlap = self.run_cli(
-                "convert-simai", str(flow_file), "--output", str(overlap_output),
+                "traffic", "convert-simai", str(flow_file), "--output", str(overlap_output),
                 "--host-count", "2", "--allow-overlap-collectives",
             )
             self.assertEqual(overlap.returncode, 0, overlap.stderr)
@@ -895,7 +1076,7 @@ class UbToolsCliTest(unittest.TestCase):
             bad_map = root / "rank_map.csv"
             bad_map.write_text("simai_rank,ub_node\n0,9\n1,1\n", encoding="utf-8")
             result = self.run_cli(
-                "convert-simai", str(flow_file), "--output", str(root / "bad.csv"),
+                "traffic", "convert-simai", str(flow_file), "--output", str(root / "bad.csv"),
                 "--rank-map", str(bad_map), "--host-count", "2",
             )
             self.assertNotEqual(result.returncode, 0)
@@ -934,7 +1115,7 @@ class UbToolsCliTest(unittest.TestCase):
             output = root / "traffic.csv"
             output.write_text("keep\n", encoding="utf-8")
             refused = self.run_cli(
-                "convert-simai", str(flow_file), "--output", str(output)
+                "traffic", "convert-simai", str(flow_file), "--output", str(output)
             )
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("output already exists", refused.stderr)
@@ -1210,15 +1391,31 @@ class UbToolsCliTest(unittest.TestCase):
         top_help = self.run_cli("--help")
         traffic_help = self.run_cli("traffic", "--help")
         allreduce_help = self.run_cli("traffic", "allreduce", "--help")
+        simai_help = self.run_cli("traffic", "convert-simai", "--help")
+        topology_help = self.run_cli("topology", "--help")
+        topology_build_help = self.run_cli("topology", "build", "--help")
+        topology_check_help = self.run_cli("topology", "check", "--help")
+        topology_plot_help = self.run_cli("topology", "plot", "--help")
+        case_help = self.run_cli("case", "--help")
+        case_show_help = self.run_cli("case", "show", "--help")
+        case_check_help = self.run_cli("case", "check", "--help")
+        trace_help = self.run_cli("trace", "--help")
+        trace_parse_help = self.run_cli("trace", "parse", "--help")
 
         self.assertEqual(version.returncode, 0, version.stderr)
         self.assertIn("interface v2", version.stdout)
         self.assertIn("tools 2.0.0", version.stdout)
-        for result in (top_help, traffic_help, allreduce_help):
+        for result in (
+            top_help, traffic_help, allreduce_help, simai_help, topology_help,
+            topology_build_help, topology_check_help, topology_plot_help,
+            case_help, case_show_help, case_check_help, trace_help, trace_parse_help,
+        ):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Example:", result.stdout)
         self.assertIn("traffic", top_help.stdout)
+        self.assertNotIn("convert-simai", top_help.stdout)
         self.assertIn("allreduce", traffic_help.stdout)
+        self.assertIn("convert-simai", traffic_help.stdout)
         self.assertIn("--group-size", allreduce_help.stdout)
         self.assertIn("default: host-count", allreduce_help.stdout)
         self.assertIn("ring", allreduce_help.stdout)
@@ -1263,6 +1460,15 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertIn("traffic.csv already exists", result.stderr)
             self.assertIn("choose an empty output-dir", result.stderr)
             self.assertEqual(traffic_path.read_text(encoding="utf-8"), "owned by another tool\n")
+
+    def test_traffic_write_failure_is_reported_without_traceback(self):
+        result = self.run_cli(
+            "traffic", "allreduce", "--host-count", "2", "--data-size", "1KB",
+            "--algorithm", "ring", "--output-dir", "/dev/null/ub-tools-output",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("Not a directory", result.stderr)
 
 
 if __name__ == "__main__":
