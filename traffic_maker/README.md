@@ -30,6 +30,8 @@ python3 ub_tools.py traffic alltoall \
 The current v2 algorithm names are:
 
 - AllReduce: `ring`, `nhr`, `recursive-halving-doubling`
+- ReduceScatter: `ring`, `nhr`, `recursive-halving`
+- AllGather: `ring`, `nhr`, `recursive-doubling`
 - AllToAll: `pairwise`, `scatter`
 
 `--group-layout` accepts `contiguous` or `interleaved`. Alternatively, `--placement-file` accepts an

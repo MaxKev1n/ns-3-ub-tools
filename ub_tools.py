@@ -62,7 +62,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     for collective in collective_names():
         algorithms = algorithm_names(collective)
-        display_name = "AllReduce" if collective == "allreduce" else "AllToAll"
+        display_names = {
+            "allreduce": "AllReduce",
+            "reduce-scatter": "ReduceScatter",
+            "allgather": "AllGather",
+            "alltoall": "AllToAll",
+        }
+        display_name = display_names[collective]
         collective_parser = collectives.add_parser(
             collective,
             description=f"Generate an {display_name} traffic schedule.",

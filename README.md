@@ -59,8 +59,7 @@ The `traffic_maker/build_traffic.py` tool  [（README）](./traffic_maker/README
   - `traffic_matrix.csv`
 - `traffic_maker/simai_flow_to_traffic.py` — converts SimAI MockNCCL flow exports into ns-3-ub `traffic.csv`. See [SimAI flow workflow](./traffic_maker/SIMAI_FLOW_WORKFLOW.md).
 
-The v2 interface supports AllReduce `ring`, `nhr`, and
-`recursive-halving-doubling`, plus AllToAll `pairwise` and `scatter`:
+The v2 interface supports AllReduce, ReduceScatter, AllGather, and AllToAll generators:
 
 ```bash
 python3 ub_tools.py traffic allreduce \

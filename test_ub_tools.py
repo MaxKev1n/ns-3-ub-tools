@@ -8,7 +8,18 @@ from pathlib import Path
 
 from traffic_maker.algorithms.all_reduce.nhr import build_nhr_schedule
 from traffic_maker.algorithms.all_reduce.recursive_hd import build_ar_rhd_schedule
+from traffic_maker.algorithms.all_reduce.ring import build_ar_ring_schedule
+from traffic_maker.algorithms.all_gather import (
+    build_ag_nhr_schedule,
+    build_ag_recursive_doubling_schedule,
+    build_ag_ring_schedule,
+)
 from traffic_maker.algorithms.all_to_all.pairwise import build_a2a_pairwise_schedule
+from traffic_maker.algorithms.reduce_scatter import (
+    build_rs_nhr_schedule,
+    build_rs_recursive_halving_schedule,
+    build_rs_ring_schedule,
+)
 from traffic_maker.algorithms.registry import (
     ALGORITHM_REGISTRY,
     get_algorithm,
@@ -355,6 +366,12 @@ class UbToolsCliTest(unittest.TestCase):
             ("allreduce", "ring", "ar_ring"),
             ("allreduce", "nhr", "ar_nhr"),
             ("allreduce", "recursive-halving-doubling", "ar_rhd"),
+            ("reduce-scatter", "ring", None),
+            ("reduce-scatter", "nhr", None),
+            ("reduce-scatter", "recursive-halving", None),
+            ("allgather", "ring", None),
+            ("allgather", "nhr", None),
+            ("allgather", "recursive-doubling", None),
             ("alltoall", "pairwise", "a2a_pairwise"),
             ("alltoall", "scatter", "a2a_scatter"),
         }
@@ -364,7 +381,21 @@ class UbToolsCliTest(unittest.TestCase):
         )
         for entry in ALGORITHM_REGISTRY:
             self.assertIs(get_algorithm(entry.collective, entry.name), entry)
-            self.assertIs(get_legacy_algorithm(entry.legacy_name), entry)
+            if entry.legacy_name is not None:
+                self.assertIs(get_legacy_algorithm(entry.legacy_name), entry)
+
+    def test_new_collectives_are_not_exposed_by_the_v1_cli(self):
+        result = subprocess.run(
+            [sys.executable, str(LEGACY_CLI), "-n", "2", "-c", "2", "-b", "4B",
+             "-a", "rs_ring"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid choice: 'rs_ring'", result.stderr)
 
     def test_alltoall_pairwise_preserves_non_divisible_input_bytes(self):
         schedule = build_a2a_pairwise_schedule(4, 7)
@@ -395,6 +426,76 @@ class UbToolsCliTest(unittest.TestCase):
         ]
         self.assertEqual(scatter_transfers, pairwise_transfers)
         self.assertEqual(len(scatter.phases), 2)
+
+    def test_independent_reduce_scatter_and_allgather_match_allreduce_phases(self):
+        cases = [
+            (build_ar_ring_schedule, build_rs_ring_schedule, build_ag_ring_schedule),
+            (build_nhr_schedule, build_rs_nhr_schedule, build_ag_nhr_schedule),
+            (
+                build_ar_rhd_schedule,
+                build_rs_recursive_halving_schedule,
+                build_ag_recursive_doubling_schedule,
+            ),
+        ]
+        for allreduce_builder, rs_builder, ag_builder in cases:
+            with self.subTest(allreduce=allreduce_builder.__name__):
+                allreduce = allreduce_builder(3, 513)
+                reduce_scatter = rs_builder(3, 513)
+                allgather = ag_builder(3, 513)
+                self.assertEqual(
+                    [phase.stage for phase in reduce_scatter.phases],
+                    [
+                        phase.stage
+                        for phase in allreduce.phases
+                        if phase.stage in {"FoldIn", "ReduceScatter"}
+                    ],
+                )
+                self.assertEqual(
+                    [phase.stage for phase in allgather.phases],
+                    [
+                        phase.stage
+                        for phase in allreduce.phases
+                        if phase.stage in {"AllGather", "FoldOut"}
+                    ],
+                )
+                self.assertEqual(
+                    [
+                        (op.rank, op.send_to, op.tx_blocks, op.tx_bytes)
+                        for phase in reduce_scatter.phases
+                        for op in phase.rank_ops
+                    ],
+                    [
+                        (op.rank, op.send_to, op.tx_blocks, op.tx_bytes)
+                        for phase in allreduce.phases
+                        if phase.stage in {"FoldIn", "ReduceScatter"}
+                        for op in phase.rank_ops
+                    ],
+                )
+                self.assertEqual(
+                    [phase.phase for phase in reduce_scatter.phases],
+                    list(range(len(reduce_scatter.phases))),
+                )
+                self.assertEqual(
+                    [phase.phase for phase in allgather.phases],
+                    list(range(len(allgather.phases))),
+                )
+
+    def test_reduce_scatter_and_allgather_are_available_from_v2_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reduce_scatter = self.run_cli(
+                "traffic", "reduce-scatter", "--host-count", "3", "--data-size", "513B",
+                "--algorithm", "recursive-halving", "--output-dir", str(root / "rs"),
+            )
+            allgather = self.run_cli(
+                "traffic", "allgather", "--host-count", "3", "--data-size", "513B",
+                "--algorithm", "recursive-doubling", "--output-dir", str(root / "ag"),
+            )
+
+            self.assertEqual(reduce_scatter.returncode, 0, reduce_scatter.stderr)
+            self.assertEqual(allgather.returncode, 0, allgather.stderr)
+            self.assertTrue((root / "rs" / "traffic.csv").exists())
+            self.assertTrue((root / "ag" / "traffic.csv").exists())
 
     def test_v2_writer_preserves_each_existing_schedule_phase_and_transfer(self):
         cases = [
