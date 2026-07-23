@@ -223,5 +223,9 @@ def write_traffic(request: TrafficRequest) -> Path:
             f"traffic.csv already exists at {output_path}; choose an empty output-dir"
         )
     return write_schedule_csv(
-        output_path, rank_groups, schedule, phase_delay=request.phase_delay
+        output_path,
+        rank_groups,
+        schedule,
+        phase_delay=request.phase_delay,
+        include_local=request.include_local,
     )

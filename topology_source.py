@@ -26,7 +26,10 @@ def _load_python_builder(reference: str):
     if spec is None or spec.loader is None:
         raise ValueError(f"cannot load topology builder file: {source_path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:
+        raise ValueError(f"cannot import topology builder {source_path}: {error}") from error
     builder = getattr(module, function_name, None)
     if not callable(builder):
         raise ValueError(f"topology builder function is not callable: {reference}")
@@ -47,7 +50,11 @@ def load_topology_source(source: str | Path) -> NetworkSimulationGraph:
     """Load Python, JSON/YAML, or an existing node.csv/topology.csv case."""
     source_text = str(source)
     if ":" in source_text and Path(source_text.split(":", 1)[0]).suffix == ".py":
-        return _require_graph(_load_python_builder(source_text)(), source_text)
+        try:
+            graph = _load_python_builder(source_text)()
+        except Exception as error:
+            raise ValueError(f"topology builder failed: {error}") from error
+        return _require_graph(graph, source_text)
 
     source_path = Path(source_text).expanduser().resolve()
     if source_path.is_dir():
@@ -71,18 +78,31 @@ def topology_summary(graph: NetworkSimulationGraph) -> dict[str, int]:
     }
 
 
+def build_plot_graph(graph: NetworkSimulationGraph):
+    """Return a MultiGraph so each physical link remains visible to plot callers."""
+    import networkx as nx
+
+    topology = graph.get_physical_topology()
+    plotted = nx.MultiGraph()
+    for node in topology.nodes:
+        plotted.add_node(node.node_id, node_type=node.node_type)
+    for link in topology.links:
+        plotted.add_edge(
+            link.left_node,
+            link.right_node,
+            left_port=link.left_port,
+            right_port=link.right_port,
+        )
+    return plotted
+
+
 def plot_topology_graph(graph: NetworkSimulationGraph, output_path: str | Path) -> Path:
     """Render the normalized physical graph without creating CSV intermediates."""
     import matplotlib.pyplot as plt
     import networkx as nx
 
     output = Path(output_path).expanduser().resolve()
-    topology = graph.get_physical_topology()
-    plotted = nx.Graph()
-    for node in topology.nodes:
-        plotted.add_node(node.node_id, node_type=node.node_type)
-    for link in topology.links:
-        plotted.add_edge(link.left_node, link.right_node)
+    plotted = build_plot_graph(graph)
     positions = nx.spring_layout(plotted, seed=7)
     colors = [
         "#d95f02" if plotted.nodes[node]["node_type"] == "host" else "#1b9e77"

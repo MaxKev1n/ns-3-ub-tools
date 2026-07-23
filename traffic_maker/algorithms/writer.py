@@ -27,6 +27,7 @@ def write_schedule_csv(
     *,
     phase_delay: str = "0ns",
     include_inactive: bool = False,
+    include_local: bool = False,
     delay_first_phase: bool = False,
 ) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -40,9 +41,15 @@ def write_schedule_csv(
                 dependency = "" if group_phase_id == 0 else str(phase_id - 1)
                 delay = phase_delay if dependency or delay_first_phase else "0ns"
                 for operation in phase.rank_ops:
-                    if operation.send_to < 0 and not include_inactive:
-                        continue
-                    destination = node_ids_by_rank[operation.send_to]
+                    if operation.send_to < 0:
+                        if include_local:
+                            destination = node_ids_by_rank[operation.rank]
+                        elif include_inactive:
+                            destination = node_ids_by_rank[operation.send_to]
+                        else:
+                            continue
+                    else:
+                        destination = node_ids_by_rank[operation.send_to]
                     writer.writerow(
                         [
                             task_id,

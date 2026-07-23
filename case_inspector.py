@@ -12,6 +12,8 @@ from compressed_routing import read_compressed_routing_artifact
 from structured_case import PROTOCOL_VERSION
 from topology_source import topology_summary
 
+SUPPORTED_STRUCTURED_VERSIONS = {1, 2, 3, PROTOCOL_VERSION}
+
 
 def _count_csv_rows(path: Path) -> int:
     with path.open(newline="", encoding="utf-8") as file:
@@ -20,15 +22,27 @@ def _count_csv_rows(path: Path) -> int:
         return sum(1 for _ in reader)
 
 
+def _structured_topology_version(path: Path) -> int:
+    with path.open(encoding="utf-8") as file:
+        first = file.readline().strip().split()
+    if len(first) != 2 or first[0] != "NS3_UB_STRUCTURED":
+        raise ValueError(
+            "structured_topology.txt must start with NS3_UB_STRUCTURED <version>"
+        )
+    try:
+        version = int(first[1])
+    except ValueError as error:
+        raise ValueError("structured_topology.txt version must be an integer") from error
+    if version not in SUPPORTED_STRUCTURED_VERSIONS:
+        raise ValueError(f"unsupported structured topology version: {version}")
+    return version
+
+
 def _structured_topology_counts(path: Path) -> dict[str, int]:
     node_count = None
     link_count = None
     with path.open(encoding="utf-8") as file:
-        first = file.readline().strip().split()
-        if first != ["NS3_UB_STRUCTURED", str(PROTOCOL_VERSION)]:
-            raise ValueError(
-                f"structured_topology.txt must start with NS3_UB_STRUCTURED {PROTOCOL_VERSION}"
-            )
+        _structured_topology_version(path)
         for line in file:
             fields = line.split()
             if len(fields) == 2 and fields[0] == "NODES":
@@ -54,10 +68,19 @@ def inspect_case(case_path: str | Path) -> dict:
         "structured_topology.txt", "compressed_routing.bin", "structured_summary.json"
     ]
     if structured_case:
-        missing = [name for name in structured_required if not (case / name).is_file()]
+        if not (case / "structured_topology.txt").is_file():
+            raise ValueError(
+                "case is missing required file: structured_topology.txt"
+            )
+        version = _structured_topology_version(case / "structured_topology.txt")
+        required = (
+            structured_required
+            if version == PROTOCOL_VERSION
+            else ["structured_topology.txt"]
+        )
+        missing = [name for name in required if not (case / name).is_file()]
         if missing:
             raise ValueError(f"case is missing required files: {', '.join(missing)}")
-        required = structured_required
         format_name = "structured"
     elif csv_case:
         required = ["node.csv", "topology.csv"]
@@ -74,10 +97,17 @@ def inspect_case(case_path: str | Path) -> dict:
     if graph is not None:
         result["topology"] = topology_summary(graph)
     else:
-        try:
-            summary = json.loads((case / "structured_summary.json").read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f"cannot read structured_summary.json: {error}") from error
+        summary_path = case / "structured_summary.json"
+        if summary_path.is_file():
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as error:
+                raise ValueError(f"cannot read structured_summary.json: {error}") from error
+        else:
+            summary = {}
+        result["structuredVersion"] = _structured_topology_version(
+            case / "structured_topology.txt"
+        )
         result["summary"] = summary
         result["topology"] = _structured_topology_counts(case / "structured_topology.txt")
     traffic = case / "traffic.csv"
@@ -90,9 +120,10 @@ def check_case(case_path: str | Path) -> dict:
     result = inspect_case(case_path)
     case = Path(result["casePath"])
     errors: list[str] = []
-    if result["format"] == "structured":
+    if result["format"] == "structured" and result["structuredVersion"] == PROTOCOL_VERSION:
         summary = result["summary"]
-        if summary.get("protocolVersion") != PROTOCOL_VERSION:
+        summary_version = summary.get("protocolVersion")
+        if summary_version != PROTOCOL_VERSION:
             errors.append(
                 f"structured_summary.json protocolVersion must be {PROTOCOL_VERSION}"
             )

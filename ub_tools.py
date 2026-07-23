@@ -94,6 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-overlap-collectives", action="store_true",
         help="do not serialize successive collectives",
     )
+    simai_parser.add_argument(
+        "--overwrite", action="store_true", help="replace an existing output traffic.csv"
+    )
     simai_parser.add_argument("--op-type", default="URMA_WRITE", help="traffic.csv opType")
     simai_parser.add_argument("--priority", type=int, default=7, help="traffic.csv priority")
     simai_parser.add_argument("--delay", default="0ns", help="traffic.csv delay")
@@ -292,6 +295,10 @@ def main() -> int:
         try:
             if args.host_count is not None and args.host_count <= 0:
                 raise ValueError("host-count must be positive")
+            if args.output.exists() and not args.overwrite:
+                raise ValueError(
+                    f"output already exists: {args.output}; use --overwrite to replace"
+                )
             flows = read_jsonl(args.input)
             stats = convert(
                 flows=flows,

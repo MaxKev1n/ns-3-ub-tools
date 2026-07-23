@@ -17,6 +17,7 @@ from traffic_maker.algorithms.all_gather import (
 )
 from traffic_maker.algorithms.all_to_all.pairwise import build_a2a_pairwise_schedule
 from traffic_maker.algorithms.all_to_all.pairwisev import (
+    build_a2a_pairwisev_schedule,
     build_a2a_pairwisev_from_byte_matrix,
     build_random_byte_matrix,
     build_uniform_byte_matrix,
@@ -32,7 +33,8 @@ from traffic_maker.algorithms.registry import (
     get_legacy_algorithm,
 )
 from traffic_maker.v2 import TrafficRequest, write_traffic
-from topology_source import load_topology_source, topology_summary
+from net_sim_builder import NetworkSimulationGraph
+from topology_source import build_plot_graph, load_topology_source, topology_summary
 
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -224,6 +226,31 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertIn("function is not callable", missing_function.stderr)
             self.assertEqual(list(root.glob("structured_*")), [])
 
+            runtime_builder = root / "runtime.py"
+            runtime_builder.write_text(
+                "def build_topology():\n    raise RuntimeError('broken builder')\n",
+                encoding="utf-8",
+            )
+            runtime_error = self.run_cli(
+                "topology", "check", f"{runtime_builder}:build_topology"
+            )
+            self.assertNotEqual(runtime_error.returncode, 0)
+            self.assertIn("topology builder failed", runtime_error.stderr)
+            self.assertNotIn("Traceback", runtime_error.stderr)
+
+    def test_plot_graph_preserves_parallel_physical_links(self):
+        graph = NetworkSimulationGraph()
+        graph.add_netisim_host(0, allocation_delay="1ns", forward_delay="0ns")
+        graph.add_netisim_host(1, allocation_delay="1ns", forward_delay="0ns")
+        graph.add_netisim_edge(
+            0, 1, bandwidth="400Gbps", delay="20ns", edge_count=2
+        )
+        graph.build_graph_config()
+
+        plotted = build_plot_graph(graph)
+
+        self.assertEqual(plotted.number_of_edges(0, 1), 2)
+
     def test_case_show_and_check_accept_csv_and_structured_cases_without_mutating(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -266,7 +293,9 @@ class UbToolsCliTest(unittest.TestCase):
             root = Path(directory)
             missing = root / "missing"
             missing.mkdir()
-            (missing / "structured_topology.txt").write_text("bad\n", encoding="utf-8")
+            (missing / "structured_topology.txt").write_text(
+                "NS3_UB_STRUCTURED 4\nNODES 0\nLINKS 0\n", encoding="utf-8"
+            )
             missing_result = self.run_cli("case", "check", str(missing))
             self.assertNotEqual(missing_result.returncode, 0)
             self.assertIn("missing required files", missing_result.stderr)
@@ -286,6 +315,22 @@ class UbToolsCliTest(unittest.TestCase):
             bad_version = self.run_cli("case", "check", str(case_path))
             self.assertNotEqual(bad_version.returncode, 0)
             self.assertIn("protocolVersion", bad_version.stderr)
+
+    def test_case_check_accepts_legacy_structured_protocol_without_v4_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / "legacy"
+            case.mkdir()
+            (case / "structured_topology.txt").write_text(
+                "NS3_UB_STRUCTURED 3\nNODES 2\n"
+                "0 DEVICE 1 1ns 0ns 0\n1 DEVICE 1 1ns 0ns 0\n"
+                "LINKS 1\n0 0 1 0 400Gbps 10ns\nEND\n",
+                encoding="utf-8",
+            )
+            result = self.run_cli("case", "check", str(case), "--json")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["structuredVersion"], 3)
 
     def test_v2_trace_parse_matches_legacy_parser_outputs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -707,6 +752,35 @@ class UbToolsCliTest(unittest.TestCase):
         self.assertEqual(operation.rx_offsets, [0])
         self.assertEqual(operation.rx_remote_offsets, [0])
 
+    def test_alltoallv_local_copy_is_emitted_as_a_self_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "case"
+            result = self.run_cli(
+                "traffic", "alltoallv", "--host-count", "2", "--data-size", "4B",
+                "--algorithm", "pairwise", "--distribution", "uniform",
+                "--include-local", "--output-dir", str(output_dir),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            local_rows = [row for row in rows if row["sourceNodeId"] == row["destNodeId"]]
+            self.assertEqual(len(local_rows), 2)
+            self.assertEqual({row["phaseId"] for row in local_rows}, {"0"})
+
+    def test_alltoallv_local_receive_bytes_use_receive_counts_and_units(self):
+        schedule = build_a2a_pairwisev_schedule(
+            rank_size=2,
+            send_counts=[[2, 1], [1, 2]],
+            send_displs=[[0, 2], [0, 1]],
+            recv_counts=[[6, 3], [4, 5]],
+            recv_displs=[[0, 6], [0, 4]],
+            send_unit_bytes=1,
+            recv_unit_bytes=2,
+            include_local_copy=True,
+        )
+        local = schedule.phases[0].rank_ops
+        self.assertEqual([operation.rx_bytes for operation in local], [12, 10])
+
     def test_alltoallv_cli_supports_matrix_uniform_and_random(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -844,6 +918,27 @@ class UbToolsCliTest(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+    def test_v2_simai_conversion_refuses_to_overwrite_without_explicit_flag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            flow_file = root / "flows.jsonl"
+            flow_file.write_text(
+                json.dumps({
+                    "schema": "simai-flow-v1", "collective_id": 0, "channel_id": 0,
+                    "flow_id": 0, "src": 0, "dst": 1, "flow_size": 8,
+                    "parent_flow_id": [],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            output = root / "traffic.csv"
+            output.write_text("keep\n", encoding="utf-8")
+            refused = self.run_cli(
+                "convert-simai", str(flow_file), "--output", str(output)
+            )
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("output already exists", refused.stderr)
+            self.assertEqual(output.read_text(encoding="utf-8"), "keep\n")
 
     def test_independent_reduce_scatter_and_allgather_match_allreduce_phases(self):
         cases = [

@@ -175,7 +175,7 @@ def build_a2a_pairwisev_schedule(
                     tx_remote_offsets=None,
                     rx_remote_offsets=None,
                     tx_bytes=self_send_bytes,
-                    rx_bytes=self_send_bytes,
+                    rx_bytes=int(recv_counts[r][r]) * recv_unit_bytes,
                 )
             )
 
