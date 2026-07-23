@@ -196,6 +196,13 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertTrue((case_path / "structured_topology.txt").is_file())
             self.assertTrue((case_path / "compressed_routing.bin").is_file())
             self.assertTrue((case_path / "structured_summary.json").is_file())
+            traffic = self.run_cli(
+                "traffic", "allreduce", "--host-count", "2", "--data-size", "8B",
+                "--algorithm", "ring", "--output-dir", str(case_path),
+            )
+            self.assertEqual(traffic.returncode, 0, traffic.stderr)
+            prepared_check = self.run_cli("case", "check", str(case_path))
+            self.assertEqual(prepared_check.returncode, 0, prepared_check.stderr)
             self.assertEqual(plot.returncode, 0, plot.stderr)
             self.assertGreater(plot_path.stat().st_size, 0)
 
