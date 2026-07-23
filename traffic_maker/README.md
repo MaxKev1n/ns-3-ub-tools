@@ -179,6 +179,16 @@ Useful options:
 - `--phase-mode flow`: give every SimAI flow its own phase for the most precise dependency representation.
 - `--allow-overlap-collectives`: do not add an ordering dependency between successive exported collectives.
 
+The unified v2 entry point also exposes trace parsing without subprocess wrapping:
+
+```bash
+python3 ../ub_tools.py trace parse /tmp/simai-case \
+  --output-dir /tmp/simai-analysis
+```
+
+The case directory is read from `runlog/` and `traffic.csv`; analysis files are written only to the
+explicit output directory. Use `--overwrite` to replace existing results.
+
 The converter writes the standard ns-3-ub header:
 
 ```csv

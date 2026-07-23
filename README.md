@@ -124,6 +124,14 @@ python3 ub_tools.py case show ./case
 python3 ub_tools.py case check ./case --json
 ```
 
+After a simulation run, parse its `runlog/` explicitly into a separate analysis directory:
+
+```bash
+python3 ub_tools.py trace parse ./case --output-dir ./analysis
+```
+
+This writes `task_statistics.csv` and `throughput.csv`; existing outputs require `--overwrite`.
+
 ```bash
 python3 ub_tools.py traffic allreduce \
   --data-size 1MB \

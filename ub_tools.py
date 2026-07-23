@@ -14,6 +14,7 @@ from traffic_maker.v2 import TrafficRequest, write_traffic
 from structured_case import prepare_structured_case
 from case_inspector import check_case, inspect_case
 from topology_source import load_topology_source, plot_topology_graph, topology_summary
+from trace_analysis.api import parse_trace_case
 
 
 INTERFACE_VERSION = "v2"
@@ -164,6 +165,27 @@ def build_parser() -> argparse.ArgumentParser:
         command.set_defaults(_current_parser=command)
         command.add_argument("case_path", type=Path, help="prepared case directory")
         command.add_argument("--json", action="store_true", help="print the summary as JSON")
+
+    trace_parser = commands.add_parser(
+        "trace",
+        description="Parse simulation traces without starting ns-3.",
+        epilog="Example: python3 ub_tools.py trace parse ./case --output-dir ./analysis",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    trace_parser.set_defaults(_current_parser=trace_parser)
+    trace_commands = trace_parser.add_subparsers(dest="trace_command")
+    trace_parse = trace_commands.add_parser(
+        "parse", description="Parse runlog traces into task and throughput CSV files."
+    )
+    trace_parse.set_defaults(_current_parser=trace_parse)
+    trace_parse.add_argument("case_path", type=Path, help="input case containing traffic.csv and runlog")
+    trace_parse.add_argument(
+        "--output-dir", type=Path, required=True, help="output directory for analysis CSV files"
+    )
+    trace_parse.add_argument(
+        "--overwrite", action="store_true", help="replace existing analysis CSV files"
+    )
+    trace_parse.add_argument("--json", action="store_true", help="print output paths as JSON")
 
     for collective in collective_names():
         algorithms = algorithm_names(collective)
@@ -340,6 +362,21 @@ def main() -> int:
                 print(f"traffic tasks={result['trafficTasks']}")
             if args.case_command == "check":
                 print("case check: valid")
+        return 0
+    if args.command == "trace":
+        if args.trace_command is None:
+            args._current_parser.print_help(file=sys.stderr)
+            return 2
+        try:
+            result = parse_trace_case(
+                args.case_path, args.output_dir, overwrite=args.overwrite
+            )
+        except (OSError, TypeError, ValueError) as error:
+            parser.error(str(error))
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print(f"trace analysis written to: {result['outputDir']}")
         return 0
     if args.collective is None:
         args._current_parser.print_help(file=sys.stderr)

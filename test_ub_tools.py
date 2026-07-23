@@ -280,6 +280,74 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertNotEqual(bad_version.returncode, 0)
             self.assertIn("protocolVersion", bad_version.stderr)
 
+    def test_v2_trace_parse_matches_legacy_parser_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = root / "case"
+            runlog = case / "runlog"
+            runlog.mkdir(parents=True)
+            (case / "traffic.csv").write_text(
+                "taskId,sourceNodeId,destNodeId,dataSize(Byte)\n"
+                "0,0,1,1000\n",
+                encoding="utf-8",
+            )
+            (runlog / "TaskTrace_node_0.tr").write_text(
+                "[1.000000us] WQE Starts, taskId: 0\n"
+                "[3.000000us] WQE Completes, taskId: 0\n",
+                encoding="utf-8",
+            )
+            (runlog / "PacketTrace_node_0.tr").write_text(
+                "[1.500000us] First Packet Sends, taskId: 0\n"
+                "[2.500000us] Last Packet ACKs, taskId: 0\n",
+                encoding="utf-8",
+            )
+            (runlog / "PortTrace_node_0_port_0.tr").write_text(
+                "[1.000000us] Rx PacketSize: 100\n"
+                "[2.000000us] Rx PacketSize: 100\n"
+                "[1.000000us] Tx PacketSize: 100\n"
+                "[2.000000us] Tx PacketSize: 100\n",
+                encoding="utf-8",
+            )
+            legacy = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "trace_analysis" / "parse_trace.py"),
+                 str(case), "false"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(legacy.returncode, 0, legacy.stderr)
+            legacy_task = (case / "output" / "task_statistics.csv").read_bytes()
+            legacy_throughput = (case / "output" / "throughput.csv").read_bytes()
+
+            v2_output = root / "analysis"
+            v2 = self.run_cli(
+                "trace", "parse", str(case), "--output-dir", str(v2_output)
+            )
+            self.assertEqual(v2.returncode, 0, v2.stderr)
+            self.assertEqual(legacy_task, (v2_output / "task_statistics.csv").read_bytes())
+            self.assertEqual(
+                legacy_throughput, (v2_output / "throughput.csv").read_bytes()
+            )
+
+    def test_v2_trace_parse_rejects_missing_input_and_output_conflicts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing = self.run_cli(
+                "trace", "parse", str(root / "missing"), "--output-dir", str(root / "out")
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("trace case directory does not exist", missing.stderr)
+
+            case = root / "case"
+            (case / "runlog").mkdir(parents=True)
+            (case / "traffic.csv").write_text("taskId,dataSize(Byte)\n", encoding="utf-8")
+            output = root / "out"
+            output.mkdir()
+            (output / "task_statistics.csv").write_text("existing\n", encoding="utf-8")
+            conflict = self.run_cli(
+                "trace", "parse", str(case), "--output-dir", str(output)
+            )
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn("analysis output already exists", conflict.stderr)
+
     def test_allreduce_ring_writes_expected_two_rank_schedule(self):
         with tempfile.TemporaryDirectory() as directory:
             output_dir = Path(directory) / "case"
