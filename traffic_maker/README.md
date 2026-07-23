@@ -49,6 +49,17 @@ can be retained with `--include-local`.
 The v2 CLI does not accept the legacy short options or names such as `ar_nhr`. Use the command below
 when the timestamped v1 directory layout is required.
 
+### SimAI conversion
+
+Use the v2 entry point to import an existing SimAI flow JSONL export. This preserves the converter's
+flow dependencies and optional collective overlap behavior; it does not choose a collective algorithm:
+
+```bash
+python3 ../ub_tools.py convert-simai /tmp/simai_flows.jsonl \
+  --output /tmp/simai-case/traffic.csv --host-count 8 \
+  --rank-map /tmp/rank_map.csv
+```
+
 ### Build Traffic (Main CLI)
 
 The primary entry point is `build_traffic.py`, which generates a traffic schedule for a given collective algorithm.

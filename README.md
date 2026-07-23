@@ -96,6 +96,14 @@ groupId,rankId,nodeId
 0,1,9
 ```
 
+Existing SimAI flow exports use a separate conversion command. It imports the flow DAG and does not
+select a new collective algorithm:
+
+```bash
+python3 ub_tools.py convert-simai /tmp/simai_flows.jsonl \
+  --output ./case/traffic.csv --rank-map /tmp/rank_map.csv --host-count 8
+```
+
 ```bash
 python3 ub_tools.py traffic allreduce \
   --data-size 1MB \

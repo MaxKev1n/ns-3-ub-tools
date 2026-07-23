@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -509,6 +510,82 @@ class UbToolsCliTest(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+    def test_v2_simai_conversion_matches_v1_converter_and_rank_mapping(self):
+        flows = [
+            {
+                "schema": "simai-flow-v1", "collective_id": 0, "channel_id": 0,
+                "flow_id": 0, "src": 0, "dst": 1, "flow_size": 8,
+                "parent_flow_id": [],
+            },
+            {
+                "schema": "simai-flow-v1", "collective_id": 0, "channel_id": 0,
+                "flow_id": 1, "src": 1, "dst": 0, "flow_size": 4,
+                "parent_flow_id": [0],
+            },
+            {
+                "schema": "simai-flow-v1", "collective_id": 1, "channel_id": 0,
+                "flow_id": 0, "src": 0, "dst": 1, "flow_size": 2,
+                "parent_flow_id": [],
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            flow_file = root / "flows.jsonl"
+            flow_file.write_text(
+                "\n".join(json.dumps(flow) for flow in flows) + "\n", encoding="utf-8"
+            )
+            rank_map = root / "rank_map.csv"
+            rank_map.write_text("simai_rank,ub_node\n0,2\n1,3\n", encoding="utf-8")
+            v1_output = root / "v1.csv"
+            v2_output = root / "v2.csv"
+            v1 = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "traffic_maker" / "simai_flow_to_traffic.py"),
+                 str(flow_file), "--output", str(v1_output), "--rank-map", str(rank_map),
+                 "--host-count", "4"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            v2 = self.run_cli(
+                "convert-simai", str(flow_file), "--output", str(v2_output),
+                "--rank-map", str(rank_map), "--host-count", "4",
+            )
+            self.assertEqual(v1.returncode, 0, v1.stderr)
+            self.assertEqual(v2.returncode, 0, v2.stderr)
+            self.assertEqual(v1_output.read_bytes(), v2_output.read_bytes())
+
+    def test_v2_simai_conversion_preserves_overlap_option_and_rejects_bad_endpoint(self):
+        flows = [
+            {
+                "schema": "simai-flow-v1", "collective_id": collective,
+                "channel_id": 0, "flow_id": 0, "src": 0, "dst": 1,
+                "flow_size": 8, "parent_flow_id": [],
+            }
+            for collective in (0, 1)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            flow_file = root / "flows.jsonl"
+            flow_file.write_text(
+                "\n".join(json.dumps(flow) for flow in flows) + "\n", encoding="utf-8"
+            )
+            overlap_output = root / "overlap.csv"
+            overlap = self.run_cli(
+                "convert-simai", str(flow_file), "--output", str(overlap_output),
+                "--host-count", "2", "--allow-overlap-collectives",
+            )
+            self.assertEqual(overlap.returncode, 0, overlap.stderr)
+            with overlap_output.open(newline="", encoding="utf-8") as output_file:
+                rows = list(csv.DictReader(output_file))
+            self.assertEqual([row["dependOnPhases"] for row in rows], ["", ""])
+
+            bad_map = root / "rank_map.csv"
+            bad_map.write_text("simai_rank,ub_node\n0,9\n1,1\n", encoding="utf-8")
+            result = self.run_cli(
+                "convert-simai", str(flow_file), "--output", str(root / "bad.csv"),
+                "--rank-map", str(bad_map), "--host-count", "2",
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("outside host id range", result.stderr)
 
         invalid_matrices = {
             "wrong shape": ("0,1\n1,0\n", "must be 3 x 3"),

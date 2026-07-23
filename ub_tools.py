@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
 
 from traffic_maker.algorithms.registry import algorithm_names, collective_names
+from traffic_maker.simai_flow_to_traffic import convert, read_jsonl, read_rank_map
 from traffic_maker.v2 import TrafficRequest, write_traffic
 
 
@@ -59,6 +61,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     traffic_parser.set_defaults(_current_parser=traffic_parser)
     collectives = traffic_parser.add_subparsers(dest="collective")
+
+    simai_parser = commands.add_parser(
+        "convert-simai",
+        description="Convert SimAI flow JSONL into an existing ns-3-ub traffic.csv.",
+        epilog=(
+            "Example: python3 ub_tools.py convert-simai flows.jsonl "
+            "--output ./case/traffic.csv --host-count 8"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    simai_parser.add_argument("input", type=Path, help="input SimAI flow JSONL file")
+    simai_parser.add_argument(
+        "--output", type=Path, required=True, help="output traffic.csv path"
+    )
+    simai_parser.add_argument(
+        "--rank-map", type=Path, help="CSV mapping simai_rank,ub_node"
+    )
+    simai_parser.add_argument(
+        "--host-count", type=int, help="validate mapped host IDs in 0..host-count-1"
+    )
+    simai_parser.add_argument(
+        "--phase-mode", choices=["level", "flow"], default="level",
+        help="group DAG levels or use one phase per flow (default: level)",
+    )
+    simai_parser.add_argument(
+        "--allow-overlap-collectives", action="store_true",
+        help="do not serialize successive collectives",
+    )
+    simai_parser.add_argument("--op-type", default="URMA_WRITE", help="traffic.csv opType")
+    simai_parser.add_argument("--priority", type=int, default=7, help="traffic.csv priority")
+    simai_parser.add_argument("--delay", default="0ns", help="traffic.csv delay")
 
     for collective in collective_names():
         algorithms = algorithm_names(collective)
@@ -161,6 +194,30 @@ def main() -> int:
     if args.command is None:
         parser.print_help(file=sys.stderr)
         return 2
+    if args.command == "convert-simai":
+        try:
+            if args.host_count is not None and args.host_count <= 0:
+                raise ValueError("host-count must be positive")
+            flows = read_jsonl(args.input)
+            stats = convert(
+                flows=flows,
+                output_path=args.output,
+                rank_map=read_rank_map(args.rank_map),
+                host_count=args.host_count,
+                phase_mode=args.phase_mode,
+                sequential_collectives=not args.allow_overlap_collectives,
+                op_type=args.op_type,
+                priority=args.priority,
+                delay=args.delay,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            parser.error(str(error))
+        print(
+            f"traffic.csv written: {args.output} tasks={stats['tasks']} "
+            f"phases={stats['phases']} collectives={stats['collectives']} "
+            f"total_bytes={stats['total_bytes']}"
+        )
+        return 0
     if args.collective is None:
         args._current_parser.print_help(file=sys.stderr)
         return 2
