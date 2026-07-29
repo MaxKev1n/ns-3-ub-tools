@@ -5,9 +5,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from traffic_maker.algorithms.all_reduce.nhr import build_nhr_schedule
+from traffic_maker.algorithms.all_reduce.common import build_allreduce_contract
 from traffic_maker.algorithms.all_reduce.recursive_hd import build_ar_rhd_schedule
 from traffic_maker.algorithms.all_reduce.ring import build_ar_ring_schedule
 from traffic_maker.algorithms.all_gather import (
@@ -15,14 +17,23 @@ from traffic_maker.algorithms.all_gather import (
     build_ag_recursive_doubling_schedule,
     build_ag_ring_schedule,
 )
-from traffic_maker.algorithms.all_to_all.pairwise import build_a2a_pairwise_schedule
+from traffic_maker.algorithms.all_to_all.pairwise import (
+    build_a2a_pairwise_contract,
+    build_a2a_pairwise_schedule,
+)
 from traffic_maker.algorithms.all_to_all.pairwisev import (
+    build_a2a_pairwisev_contract,
     build_a2a_pairwisev_schedule,
     build_a2a_pairwisev_from_byte_matrix,
     build_random_byte_matrix,
     build_uniform_byte_matrix,
 )
+from traffic_maker.algorithms.collective_ir import (
+    TransferOperation,
+    build_allgather_contract,
+)
 from traffic_maker.algorithms.reduce_scatter import (
+    build_reduce_scatter_contract,
     build_rs_nhr_schedule,
     build_rs_recursive_halving_schedule,
     build_rs_ring_schedule,
@@ -32,6 +43,11 @@ from traffic_maker.algorithms.registry import (
     get_algorithm,
     get_legacy_algorithm,
 )
+from traffic_maker.algorithms.semantic_validator import (
+    SemanticValidationError,
+    validate_semantic_schedule,
+)
+from traffic_maker.algorithms.writer import TRAFFIC_HEADER, write_schedule_csv
 from traffic_maker.v2 import TrafficRequest, write_traffic
 from net_sim_builder import NetworkSimulationGraph
 from topology_source import build_plot_graph, load_topology_source, topology_summary
@@ -46,32 +62,19 @@ LEGACY_TRAFFIC_FIXTURES = {
         b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
         b"0,0,1,2,URMA_WRITE,7,0ns,0,\r\n"
         b"1,1,2,2,URMA_WRITE,7,0ns,0,\r\n"
-        b"2,2,0,2,URMA_WRITE,7,0ns,0,\r\n"
+        b"2,2,0,3,URMA_WRITE,7,0ns,0,\r\n"
         b"3,0,2,2,URMA_WRITE,7,0ns,1,0\r\n"
-        b"4,1,0,2,URMA_WRITE,7,0ns,1,0\r\n"
+        b"4,1,0,3,URMA_WRITE,7,0ns,1,0\r\n"
         b"5,2,1,2,URMA_WRITE,7,0ns,1,0\r\n"
-    ),
-    "a2a_scatter": (
-        b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
-        b"0,0,1,2,URMA_WRITE,7,0ns,0,\r\n"
-        b"1,1,2,2,URMA_WRITE,7,0ns,0,\r\n"
-        b"2,2,0,2,URMA_WRITE,7,0ns,0,\r\n"
-        b"3,0,2,2,URMA_WRITE,7,0ns,0,\r\n"
-        b"4,1,0,2,URMA_WRITE,7,0ns,0,\r\n"
-        b"5,2,1,2,URMA_WRITE,7,0ns,0,\r\n"
     ),
     "ar_rhd": (
         b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
-        b"0,0,2,0,URMA_WRITE,7,0ns,0,\r\n"
-        b"1,1,0,7,URMA_WRITE,7,0ns,0,\r\n"
-        b"2,2,2,0,URMA_WRITE,7,0ns,0,\r\n"
-        b"3,0,2,0,URMA_WRITE,7,0ns,1,0\r\n"
-        b"4,2,0,7,URMA_WRITE,7,0ns,1,0\r\n"
-        b"5,0,2,7,URMA_WRITE,7,0ns,2,1\r\n"
-        b"6,2,0,0,URMA_WRITE,7,0ns,2,1\r\n"
-        b"7,0,1,7,URMA_WRITE,7,0ns,3,2\r\n"
-        b"8,1,2,0,URMA_WRITE,7,0ns,3,2\r\n"
-        b"9,2,2,0,URMA_WRITE,7,0ns,3,2\r\n"
+        b"0,0,1,7,URMA_WRITE,7,0ns,0,\r\n"
+        b"1,1,2,2,URMA_WRITE,7,0ns,1,0\r\n"
+        b"2,2,1,5,URMA_WRITE,7,0ns,1,0\r\n"
+        b"3,1,2,5,URMA_WRITE,7,0ns,2,1\r\n"
+        b"4,2,1,2,URMA_WRITE,7,0ns,2,1\r\n"
+        b"5,1,0,7,URMA_WRITE,7,0ns,3,2\r\n"
     ),
 }
 
@@ -158,8 +161,6 @@ class UbToolsCliTest(unittest.TestCase):
                     "-o",
                     directory,
                 ]
-                if algorithm == "a2a_scatter":
-                    arguments.extend(["--scatter-k", "2"])
                 result = subprocess.run(
                     arguments,
                     cwd=LEGACY_CLI.parent,
@@ -597,10 +598,10 @@ class UbToolsCliTest(unittest.TestCase):
                         "phaseId",
                         "dependOnPhases",
                     ],
-                    ["0", "0", "1", "0", "URMA_WRITE", "7", "0ns", "0", ""],
-                    ["1", "1", "0", "4", "URMA_WRITE", "7", "0ns", "0", ""],
-                    ["2", "0", "1", "4", "URMA_WRITE", "7", "0ns", "1", "0"],
-                    ["3", "1", "0", "0", "URMA_WRITE", "7", "0ns", "1", "0"],
+                    ["0", "0", "1", "2", "URMA_WRITE", "7", "0ns", "0", ""],
+                    ["1", "1", "0", "2", "URMA_WRITE", "7", "0ns", "0", ""],
+                    ["2", "0", "1", "2", "URMA_WRITE", "7", "0ns", "1", "0"],
+                    ["3", "1", "0", "2", "URMA_WRITE", "7", "0ns", "1", "0"],
                 ],
             )
 
@@ -630,7 +631,8 @@ class UbToolsCliTest(unittest.TestCase):
 
     def test_direct_request_rejects_non_positive_counts_and_data_size_before_writing(self):
         for field in ("host_count", "group_size", "data_size"):
-            for invalid_value in (0, -1):
+            invalid_values = (-1,) if field == "data_size" else (0, -1)
+            for invalid_value in invalid_values:
                 with self.subTest(
                     field=field, value=invalid_value
                 ), tempfile.TemporaryDirectory() as directory:
@@ -658,7 +660,8 @@ class UbToolsCliTest(unittest.TestCase):
             "data-size": "--data-size",
         }
         for field, option in option_names.items():
-            for invalid_value in ("0", "-1"):
+            invalid_values = ("-1",) if field == "data-size" else ("0", "-1")
+            for invalid_value in invalid_values:
                 with self.subTest(
                     field=field, value=invalid_value
                 ), tempfile.TemporaryDirectory() as directory:
@@ -803,16 +806,18 @@ class UbToolsCliTest(unittest.TestCase):
 
     def test_existing_collective_builders_are_registered_under_v2_names(self):
         self.assertEqual(
-            get_algorithm("allreduce", "nhr").builder(4, 513),
-            build_nhr_schedule(4, 513),
+            get_algorithm("allreduce", "nhr").build(4, 513),
+            build_nhr_schedule(build_allreduce_contract(4, 513)),
         )
         self.assertEqual(
-            get_algorithm("allreduce", "recursive-halving-doubling").builder(3, 513),
-            build_ar_rhd_schedule(3, 513),
+            get_algorithm("allreduce", "recursive-halving-doubling").build(3, 513),
+            build_ar_rhd_schedule(build_allreduce_contract(3, 513)),
         )
         self.assertEqual(
-            get_algorithm("alltoall", "pairwise").builder(4, 513),
-            build_a2a_pairwise_schedule(4, 513),
+            get_algorithm("alltoall", "pairwise").builder(
+                build_a2a_pairwise_contract(4, 513)
+            ),
+            build_a2a_pairwise_schedule(build_a2a_pairwise_contract(4, 513)),
         )
 
     def test_canonical_registry_maps_v2_and_legacy_names_to_the_same_builder(self):
@@ -827,7 +832,6 @@ class UbToolsCliTest(unittest.TestCase):
             ("allgather", "nhr", None),
             ("allgather", "recursive-doubling", None),
             ("alltoall", "pairwise", "a2a_pairwise"),
-            ("alltoall", "scatter", "a2a_scatter"),
             ("alltoallv", "pairwise", None),
         }
         self.assertEqual(
@@ -853,67 +857,69 @@ class UbToolsCliTest(unittest.TestCase):
         self.assertIn("invalid choice: 'rs_ring'", result.stderr)
 
     def test_alltoall_pairwise_preserves_non_divisible_input_bytes(self):
-        schedule = build_a2a_pairwise_schedule(4, 7)
-        single_rank = build_a2a_pairwise_schedule(1, 7)
+        schedule = build_a2a_pairwise_schedule(build_a2a_pairwise_contract(4, 7))
+        single_rank = build_a2a_pairwise_schedule(build_a2a_pairwise_contract(1, 7))
 
-        self.assertEqual(schedule.block_sizes, [2, 2, 2, 1])
-        self.assertEqual(sum(schedule.block_sizes), 7)
-        self.assertEqual(single_rank.block_sizes, [7])
-        for phase in schedule.phases:
-            for operation in phase.rank_ops:
-                self.assertEqual(operation.tx_bytes, schedule.block_sizes[operation.send_to])
+        destination_sizes = {
+            destination: next(
+                chunk.byte_length
+                for chunk in schedule.chunks
+                if chunk.chunk_id == f"src-0-dst-{destination}"
+            )
+            for destination in range(4)
+        }
+        self.assertEqual(destination_sizes, {0: 2, 1: 2, 2: 2, 3: 1})
+        self.assertEqual(single_rank.chunks[0].byte_length, 7)
+        self.assertTrue(validate_semantic_schedule(schedule)["ok"])
 
-    def test_alltoall_scatter_only_regroups_pairwise_transfers(self):
-        pairwise = get_algorithm("alltoall", "pairwise").builder(4, 7)
-        scatter = get_algorithm("alltoall", "scatter").builder(
-            4, 7, peers_per_phase=2
+    def test_alltoall_peers_per_phase_only_regroups_pairwise_transfers(self):
+        contract = build_a2a_pairwise_contract(4, 7)
+        pairwise = get_algorithm("alltoall", "pairwise").builder(contract)
+        grouped = get_algorithm("alltoall", "pairwise").builder(
+            contract, peers_per_phase=2
         )
 
         pairwise_transfers = [
-            (operation.rank, operation.send_to, operation.tx_bytes)
+            (transfer.sender, transfer.receiver, transfer.byte_length)
             for phase in pairwise.phases
-            for operation in phase.rank_ops
+            for transfer in phase.transfers
         ]
-        scatter_transfers = [
-            (operation.rank, operation.send_to, operation.tx_bytes)
-            for phase in scatter.phases
-            for operation in phase.rank_ops
+        grouped_transfers = [
+            (transfer.sender, transfer.receiver, transfer.byte_length)
+            for phase in grouped.phases
+            for transfer in phase.transfers
         ]
-        self.assertEqual(scatter_transfers, pairwise_transfers)
-        self.assertEqual(len(scatter.phases), 2)
+        self.assertEqual(grouped_transfers, pairwise_transfers)
+        self.assertEqual(len(grouped.phases), 2)
 
     def test_alltoallv_uniform_and_random_distributions_preserve_each_row(self):
         uniform = build_uniform_byte_matrix(4, 7)
         random_a = build_random_byte_matrix(4, 7, seed=19)
         random_b = build_random_byte_matrix(4, 7, seed=19)
 
-        self.assertEqual(uniform[0], [0, 3, 2, 2])
+        self.assertEqual(uniform[0], [2, 2, 2, 1])
         self.assertTrue(all(sum(row) == 7 for row in uniform))
-        self.assertTrue(all(row[rank] == 0 for rank, row in enumerate(uniform)))
+        self.assertEqual(build_uniform_byte_matrix(4, 7, include_local=True), uniform)
         self.assertEqual(random_a, random_b)
         self.assertTrue(all(sum(row) == 7 for row in random_a))
-        self.assertTrue(all(row[rank] == 0 for rank, row in enumerate(random_a)))
 
-    def test_alltoallv_byte_matrix_sets_counts_and_remote_offsets(self):
+    def test_alltoallv_byte_matrix_sets_chunk_and_transfer_bytes(self):
         matrix = [
             [0, 2, 5],
             [7, 0, 11],
             [13, 17, 0],
         ]
         schedule = build_a2a_pairwisev_from_byte_matrix(matrix)
-        operations = {
-            (operation.rank, operation.send_to): operation
+        transfers = {
+            (transfer.sender, transfer.receiver): transfer
             for phase in schedule.phases
-            for operation in phase.rank_ops
+            for transfer in phase.transfers
         }
 
-        operation = operations[(0, 2)]
-        self.assertEqual(operation.tx_bytes, 5)
-        self.assertEqual(operation.tx_offsets, [2])
-        self.assertEqual(operation.tx_remote_offsets, [0])
-        self.assertEqual(operation.rx_bytes, 7)
-        self.assertEqual(operation.rx_offsets, [0])
-        self.assertEqual(operation.rx_remote_offsets, [0])
+        transfer = transfers[(0, 2)]
+        self.assertEqual(transfer.byte_length, 5)
+        self.assertEqual(transfer.chunk_ids, ("src-0-dst-2",))
+        self.assertTrue(validate_semantic_schedule(schedule)["ok"])
 
     def test_alltoallv_local_copy_is_emitted_as_a_self_task(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -946,15 +952,17 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertEqual(rows[0]["destNodeId"], "0")
             self.assertEqual(rows[0]["dataSize(Byte)"], "4")
 
-    def test_alltoallv_single_rank_requires_include_local(self):
+    def test_alltoallv_single_rank_without_local_lowering_writes_no_task(self):
         with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "case"
             result = self.run_cli(
                 "traffic", "alltoallv", "--host-count", "1", "--data-size", "4B",
                 "--algorithm", "pairwise", "--distribution", "uniform",
-                "--output-dir", str(Path(directory) / "case"),
+                "--output-dir", str(output_dir),
             )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("single-rank AllToAllV requires --include-local", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as file:
+                self.assertEqual(list(csv.reader(file)), [TRAFFIC_HEADER])
 
     def test_case_check_requires_runner_inputs_and_rule_file_pairs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -978,31 +986,31 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertNotEqual(unmatched.returncode, 0)
             self.assertIn("routing_port_groups.csv and routing_rules.csv", unmatched.stderr)
 
-    def test_alltoallv_local_receive_bytes_use_receive_counts_and_units(self):
-        schedule = build_a2a_pairwisev_schedule(
-            rank_size=2,
-            send_counts=[[12, 8], [6, 10]],
-            send_displs=[[0, 12], [0, 6]],
-            recv_counts=[[6, 3], [4, 5]],
-            recv_displs=[[0, 6], [0, 4]],
-            send_unit_bytes=1,
-            recv_unit_bytes=2,
-            include_local_copy=True,
-        )
-        local = schedule.phases[0].rank_ops
-        self.assertEqual([operation.rx_bytes for operation in local], [12, 10])
+    def test_alltoallv_contract_records_each_rank_input_bytes(self):
+        contract = build_a2a_pairwisev_contract([[12, 8], [6, 10]])
+        self.assertEqual(contract.input_bytes_by_rank, (20, 16))
 
-    def test_alltoallv_rejects_inconsistent_send_and_receive_bytes(self):
-        with self.assertRaisesRegex(ValueError, "send/recv byte mismatch"):
+    def test_alltoallv_verbose_reports_offsets_without_changing_schedule(self):
+        matrix = [[3, 2], [4, 5]]
+        default = build_a2a_pairwisev_from_byte_matrix(matrix)
+        include_local = build_a2a_pairwisev_from_byte_matrix(
+            matrix, include_local=True
+        )
+
+        self.assertEqual(default, include_local)
+        chunks = {
+            chunk["id"]: chunk
+            for chunk in validate_semantic_schedule(default, verbose=True)["chunks"]
+        }
+        self.assertEqual(chunks["src-0-dst-1"]["send_offset"], 3)
+        self.assertEqual(chunks["src-1-dst-0"]["receive_offset"], 3)
+
+    def test_alltoallv_rejects_contract_matrix_mismatch(self):
+        contract = build_a2a_pairwisev_contract([[0, 2], [3, 0]])
+        with self.assertRaisesRegex(ValueError, "does not match traffic_matrix"):
             build_a2a_pairwisev_schedule(
-                rank_size=2,
-                send_counts=[[0, 2], [3, 0]],
-                send_displs=[[0, 0], [0, 3]],
-                recv_counts=[[0, 3], [1, 0]],
-                recv_displs=[[0, 0], [0, 3]],
-                send_unit_bytes=1,
-                recv_unit_bytes=1,
-                include_local_copy=False,
+                contract,
+                [[0, 3], [2, 0]],
             )
 
     def test_alltoallv_cli_supports_matrix_uniform_and_random(self):
@@ -1164,58 +1172,342 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertIn("output already exists", refused.stderr)
             self.assertEqual(output.read_text(encoding="utf-8"), "keep\n")
 
-    def test_independent_reduce_scatter_and_allgather_match_allreduce_phases(self):
-        cases = [
-            (build_ar_ring_schedule, build_rs_ring_schedule, build_ag_ring_schedule),
-            (build_nhr_schedule, build_rs_nhr_schedule, build_ag_nhr_schedule),
-            (
-                build_ar_rhd_schedule,
-                build_rs_recursive_halving_schedule,
-                build_ag_recursive_doubling_schedule,
-            ),
+    def test_standalone_collectives_satisfy_block_level_postconditions(self):
+        portable_cases = [
+            (build_rs_ring_schedule, build_reduce_scatter_contract),
+            (build_rs_nhr_schedule, build_reduce_scatter_contract),
+            (build_ag_nhr_schedule, build_allgather_contract),
         ]
-        for allreduce_builder, rs_builder, ag_builder in cases:
-            with self.subTest(allreduce=allreduce_builder.__name__):
-                allreduce = allreduce_builder(3, 513)
-                reduce_scatter = rs_builder(3, 513)
-                allgather = ag_builder(3, 513)
-                self.assertEqual(
-                    [phase.stage for phase in reduce_scatter.phases],
-                    [
-                        phase.stage
-                        for phase in allreduce.phases
-                        if phase.stage in {"FoldIn", "ReduceScatter"}
-                    ],
+        for builder, contract_builder in portable_cases:
+            for rank_size in (1, 2, 4, 5, 8):
+                with self.subTest(builder=builder.__name__, rank_size=rank_size):
+                    contract = contract_builder(rank_size, rank_size * 128)
+                    result = validate_semantic_schedule(builder(contract))
+                    self.assertTrue(result["ok"])
+
+        for rank_size in (1, 2, 4, 5, 8):
+            with self.subTest(builder=build_ag_ring_schedule.__name__, rank_size=rank_size):
+                contract = build_allgather_contract(rank_size, rank_size * 128)
+                result = validate_semantic_schedule(build_ag_ring_schedule(contract))
+                self.assertTrue(result["ok"])
+
+        for rank_size in (1, 2, 3, 4, 5, 8):
+            with self.subTest(
+                builder=build_rs_recursive_halving_schedule.__name__,
+                rank_size=rank_size,
+            ):
+                contract = build_reduce_scatter_contract(rank_size, rank_size * 128)
+                result = validate_semantic_schedule(
+                    build_rs_recursive_halving_schedule(contract)
                 )
-                self.assertEqual(
-                    [phase.stage for phase in allgather.phases],
-                    [
-                        phase.stage
-                        for phase in allreduce.phases
-                        if phase.stage in {"AllGather", "FoldOut"}
-                    ],
+                self.assertTrue(result["ok"])
+
+        for rank_size in (1, 2, 3, 4, 5, 8):
+            with self.subTest(
+                builder=build_ag_recursive_doubling_schedule.__name__,
+                rank_size=rank_size,
+            ):
+                contract = build_allgather_contract(rank_size, rank_size * 128)
+                result = validate_semantic_schedule(
+                    build_ag_recursive_doubling_schedule(contract)
                 )
-                self.assertEqual(
-                    [
-                        (op.rank, op.send_to, op.tx_blocks, op.tx_bytes)
-                        for phase in reduce_scatter.phases
-                        for op in phase.rank_ops
-                    ],
-                    [
-                        (op.rank, op.send_to, op.tx_blocks, op.tx_bytes)
-                        for phase in allreduce.phases
-                        if phase.stage in {"FoldIn", "ReduceScatter"}
-                        for op in phase.rank_ops
-                    ],
+                self.assertTrue(result["ok"])
+
+    def test_allreduce_satisfies_end_to_end_collective_postconditions(self):
+        for builder in (
+            build_ar_ring_schedule,
+            build_nhr_schedule,
+            build_ar_rhd_schedule,
+        ):
+            for rank_size in (1, 2, 3, 4, 5, 8):
+                with self.subTest(builder=builder.__name__, rank_size=rank_size):
+                    contract = build_allreduce_contract(rank_size, 1024)
+                    result = validate_semantic_schedule(builder(contract), verbose=True)
+                    self.assertTrue(result["ok"])
+
+    def test_recursive_doubling_allgather_supports_non_power_of_two(self):
+        for rank_size in (3, 5):
+            with self.subTest(rank_size=rank_size):
+                contract = build_allgather_contract(rank_size, rank_size * 128)
+                schedule = build_ag_recursive_doubling_schedule(contract)
+                self.assertTrue(validate_semantic_schedule(schedule)["ok"])
+                self.assertEqual(schedule.phases[0].label, "FoldIn")
+                self.assertEqual(schedule.phases[-1].label, "FoldOut")
+
+    def test_semantic_validator_rejects_ring_allgather_mutations(self):
+        schedule = build_ag_ring_schedule(build_allgather_contract(4, 1024))
+        phase = schedule.phases[1]
+        transfers = list(phase.transfers)
+        transfers[0] = replace(transfers[0], chunk_ids=("chunk-1",))
+        unowned = replace(
+            schedule,
+            phases=(
+                *schedule.phases[:1],
+                replace(phase, transfers=tuple(transfers)),
+                *schedule.phases[2:],
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            SemanticValidationError, "sends unowned chunks"
+        ):
+            validate_semantic_schedule(unowned)
+
+        bad_bytes = replace(
+            schedule,
+            phases=(
+                replace(
+                    schedule.phases[0],
+                    transfers=(
+                        replace(schedule.phases[0].transfers[0], byte_length=1023),
+                        *schedule.phases[0].transfers[1:],
+                    ),
+                ),
+                *schedule.phases[1:],
+            ),
+        )
+        with self.assertRaisesRegex(SemanticValidationError, "does not match chunk bytes"):
+            validate_semantic_schedule(bad_bytes)
+
+        tiny_chunks = tuple(replace(chunk, byte_length=1) for chunk in schedule.chunks)
+        tiny_phases = tuple(
+            replace(
+                phase,
+                transfers=tuple(
+                    replace(transfer, byte_length=len(transfer.chunk_ids))
+                    for transfer in phase.transfers
+                ),
+            )
+            for phase in schedule.phases
+        )
+        with self.assertRaisesRegex(
+            SemanticValidationError, "chunk bytes do not match"
+        ):
+            validate_semantic_schedule(
+                replace(schedule, chunks=tiny_chunks, phases=tiny_phases)
+            )
+
+        missing_chunk = replace(schedule, phases=schedule.phases[:-1])
+        with self.assertRaisesRegex(SemanticValidationError, "missing chunks"):
+            validate_semantic_schedule(missing_chunk)
+
+        wrong_final_owner = replace(
+            schedule.contract,
+            final_holdings=(frozenset(), *schedule.contract.final_holdings[1:]),
+        )
+        with self.assertRaisesRegex(
+            SemanticValidationError, "do not match allgather semantics"
+        ):
+            validate_semantic_schedule(replace(schedule, contract=wrong_final_owner))
+
+    def test_semantic_validator_rejects_duplicate_reduction_contributors(self):
+        schedule = build_rs_ring_schedule(build_reduce_scatter_contract(4, 1024))
+        first = schedule.phases[0].transfers[0]
+        duplicate = replace(first, source_retains=True)
+        invalid_phase = replace(
+            schedule.phases[0],
+            transfers=(duplicate, duplicate, *schedule.phases[0].transfers[1:]),
+        )
+        with self.assertRaisesRegex(
+            SemanticValidationError, "receives chunk .* more than once"
+        ):
+            validate_semantic_schedule(
+                replace(schedule, phases=(invalid_phase, *schedule.phases[1:]))
+            )
+
+    def test_semantic_validator_rejects_collective_relabel_and_mixed_receives(self):
+        allgather = build_ag_ring_schedule(build_allgather_contract(4, 128))
+        for collective in ("reduce-scatter", "alltoall", "unsupported"):
+            with self.subTest(collective=collective), self.assertRaises(
+                SemanticValidationError
+            ):
+                validate_semantic_schedule(
+                    replace(
+                        allgather,
+                        contract=replace(allgather.contract, collective=collective),
+                    )
                 )
-                self.assertEqual(
-                    [phase.phase for phase in reduce_scatter.phases],
-                    list(range(len(reduce_scatter.phases))),
+
+        reduce_scatter = build_rs_ring_schedule(build_reduce_scatter_contract(4, 128))
+        transfer = reduce_scatter.phases[0].transfers[0]
+        copied = replace(transfer, operation=TransferOperation.COPY)
+        for transfers in ((copied, transfer), (transfer, copied)):
+            with self.subTest(order=transfers[0].operation), self.assertRaises(
+                SemanticValidationError
+            ):
+                invalid_phase = replace(
+                    reduce_scatter.phases[0],
+                    transfers=(*transfers, *reduce_scatter.phases[0].transfers[1:]),
                 )
-                self.assertEqual(
-                    [phase.phase for phase in allgather.phases],
-                    list(range(len(allgather.phases))),
+                validate_semantic_schedule(
+                    replace(
+                        reduce_scatter,
+                        phases=(invalid_phase, *reduce_scatter.phases[1:]),
+                    )
                 )
+
+        allreduce = build_ar_ring_schedule(build_allreduce_contract(4, 128))
+        with self.assertRaisesRegex(
+            SemanticValidationError, "do not match allreduce semantics"
+        ):
+            validate_semantic_schedule(
+                replace(
+                    allreduce,
+                    contract=replace(
+                        allreduce.contract, required_contributors=()
+                    ),
+                    phases=(),
+                )
+            )
+
+    def test_alltoallv_zero_and_matrix_registry_contracts(self):
+        with self.assertRaisesRegex(ValueError, "matrix-defined input"):
+            get_algorithm("alltoallv", "pairwise").build(2, 8)
+
+        for distribution, extra in (("uniform", ()), ("random", ("--seed", "7"))):
+            with self.subTest(distribution=distribution), tempfile.TemporaryDirectory() as directory:
+                output_dir = Path(directory) / "case"
+                result = self.run_cli(
+                    "traffic", "alltoallv", "--host-count", "3",
+                    "--data-size", "0B", "--algorithm", "pairwise",
+                    "--distribution", distribution, *extra,
+                    "--output-dir", str(output_dir),
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with (output_dir / "traffic.csv").open(
+                    newline="", encoding="utf-8"
+                ) as traffic_file:
+                    self.assertEqual(list(csv.reader(traffic_file)), [TRAFFIC_HEADER])
+
+        schedule = build_a2a_pairwisev_from_byte_matrix([[3, 2], [4, 5]])
+        self.assertIn("src-0-dst-0", schedule.contract.initial_holdings[0])
+        self.assertTrue(validate_semantic_schedule(schedule)["ok"])
+
+    def test_ring_allgather_writer_validates_before_touching_output(self):
+        schedule = build_ag_ring_schedule(build_allgather_contract(4, 128))
+        invalid = replace(schedule, phases=schedule.phases[:-1])
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "new" / "traffic.csv"
+            with self.assertRaisesRegex(SemanticValidationError, "missing chunks"):
+                write_schedule_csv(missing, [list(range(4))], invalid)
+            self.assertFalse(missing.exists())
+            self.assertFalse(missing.parent.exists())
+
+            existing = Path(directory) / "traffic.csv"
+            existing.write_text("keep\n", encoding="utf-8")
+            with self.assertRaisesRegex(SemanticValidationError, "missing chunks"):
+                write_schedule_csv(existing, [list(range(4))], invalid)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep\n")
+
+    def test_ring_allgather_accepts_zero_bytes_and_writes_header_only(self):
+        schedule = build_ag_ring_schedule(build_allgather_contract(4, 0))
+        result = validate_semantic_schedule(schedule)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["transfer_count"], 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "ag"
+            generated = self.run_cli(
+                "traffic", "allgather", "--host-count", "4", "--data-size", "0B",
+                "--algorithm", "ring", "--output-dir", str(output_dir),
+            )
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            with (output_dir / "traffic.csv").open(
+                newline="", encoding="utf-8"
+            ) as traffic_file:
+                self.assertEqual(list(csv.reader(traffic_file)), [TRAFFIC_HEADER])
+
+    def test_ring_collectives_have_n_minus_one_steps_and_expected_wire_bytes(self):
+        rank_size = 4
+        total_bytes = 1024
+
+        schedule = build_rs_ring_schedule(
+            build_reduce_scatter_contract(rank_size, total_bytes)
+        )
+        self.assertEqual(len(schedule.phases), rank_size - 1)
+
+        allgather = build_ag_ring_schedule(build_allgather_contract(rank_size, total_bytes))
+        self.assertEqual(len(allgather.phases), rank_size - 1)
+        self.assertTrue(all(len(phase.transfers) == rank_size for phase in allgather.phases))
+        for rank in range(rank_size):
+            wire_bytes = sum(
+                transfer.byte_length
+                for phase in allgather.phases
+                for transfer in phase.transfers
+                if transfer.sender == rank
+            )
+            self.assertEqual(wire_bytes, total_bytes * (rank_size - 1))
+
+    def test_recursive_collectives_use_logarithmic_steps_for_power_of_two(self):
+        rank_size = 8
+        total_bytes = 4096
+
+        reduce_scatter = build_rs_recursive_halving_schedule(
+            build_reduce_scatter_contract(rank_size, total_bytes)
+        )
+        allgather = build_ag_recursive_doubling_schedule(
+            build_allgather_contract(rank_size, total_bytes)
+        )
+
+        self.assertEqual(len(reduce_scatter.phases), 3)
+        self.assertEqual(len(allgather.phases), 3)
+        self.assertTrue(validate_semantic_schedule(reduce_scatter)["ok"])
+        self.assertTrue(validate_semantic_schedule(allgather)["ok"])
+
+    def test_recursive_halving_uses_mpich_fold_for_non_power_of_two(self):
+        schedule = build_rs_recursive_halving_schedule(
+            build_reduce_scatter_contract(5, 640)
+        )
+        self.assertEqual(
+            [phase.label for phase in schedule.phases],
+            ["FoldIn", "ReduceScatter", "ReduceScatter", "FoldOut"],
+        )
+        fold_in = schedule.phases[0].transfers
+        self.assertEqual(
+            (fold_in[0].sender, fold_in[0].receiver, fold_in[0].chunk_ids),
+            (0, 1, ("chunk-0", "chunk-1", "chunk-2", "chunk-3", "chunk-4")),
+        )
+        fold_out = schedule.phases[-1].transfers
+        self.assertEqual(
+            (fold_out[0].sender, fold_out[0].receiver, fold_out[0].chunk_ids),
+            (1, 0, ("chunk-0",)),
+        )
+
+    def test_nhr_collectives_match_hccl_non_power_of_two_step_formulas(self):
+        reduce_scatter = build_rs_nhr_schedule(build_reduce_scatter_contract(5, 640))
+        allgather = build_ag_nhr_schedule(build_allgather_contract(5, 640))
+
+        rs_rank_zero = [
+            next(transfer for transfer in phase.transfers if transfer.sender == 0)
+            for phase in reduce_scatter.phases
+        ]
+        self.assertEqual(
+            [
+                (transfer.receiver, transfer.chunk_ids)
+                for transfer in rs_rank_zero
+            ],
+            [
+                (4, ("chunk-4", "chunk-2")),
+                (3, ("chunk-3",)),
+                (1, ("chunk-1",)),
+            ],
+        )
+
+        ag_rank_zero = [
+            next(transfer for transfer in phase.transfers if transfer.sender == 0)
+            for phase in allgather.phases
+        ]
+        self.assertEqual(
+            [
+                (transfer.receiver, transfer.chunk_ids)
+                for transfer in ag_rank_zero
+            ],
+            [
+                (4, ("chunk-0",)),
+                (2, ("chunk-0",)),
+                (1, ("chunk-0", "chunk-3")),
+            ],
+        )
 
     def test_reduce_scatter_and_allgather_are_available_from_v2_cli(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1225,7 +1517,7 @@ class UbToolsCliTest(unittest.TestCase):
                 "--algorithm", "recursive-halving", "--output-dir", str(root / "rs"),
             )
             allgather = self.run_cli(
-                "traffic", "allgather", "--host-count", "3", "--data-size", "513B",
+                "traffic", "allgather", "--host-count", "4", "--data-size", "513B",
                 "--algorithm", "recursive-doubling", "--output-dir", str(root / "ag"),
             )
 
@@ -1234,12 +1526,139 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertTrue((root / "rs" / "traffic.csv").exists())
             self.assertTrue((root / "ag" / "traffic.csv").exists())
 
+    def test_v2_cli_supports_recursive_doubling_for_non_power_of_two_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_cli(
+                "traffic",
+                "allgather",
+                "--host-count",
+                "3",
+                "--data-size",
+                "513B",
+                "--algorithm",
+                "recursive-doubling",
+                "--output-dir",
+                str(Path(directory) / "ag"),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((Path(directory) / "ag" / "traffic.csv").exists())
+
+    def test_v2_cli_validates_allgather_to_json_stdout(self):
+        result = self.run_cli(
+            "traffic",
+            "validate",
+            "allgather",
+            "--rank-size",
+            "4",
+            "--data-size",
+            "1KB",
+            "--algorithm",
+            "ring",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        trace = json.loads(result.stdout)
+        self.assertTrue(trace["ok"])
+        self.assertEqual(trace["collective"], "allgather")
+        self.assertEqual(trace["rank_size"], 4)
+        self.assertNotIn("final_holdings", trace)
+        self.assertEqual(trace["transfer_count"], 12)
+
+        verbose = self.run_cli(
+            "traffic", "validate", "allgather", "--rank-size", "4",
+            "--data-size", "1KB", "--algorithm", "ring", "--verbose",
+        )
+        self.assertEqual(verbose.returncode, 0, verbose.stderr)
+        detail = json.loads(verbose.stdout)
+        self.assertEqual(detail["final_holdings"]["0"], [
+            "chunk-0", "chunk-1", "chunk-2", "chunk-3"
+        ])
+
+    def test_v2_cli_validates_allreduce_alltoall_and_alltoallv(self):
+        scalar_cases = (
+            ("allreduce", "recursive-halving-doubling", "5", "513B"),
+            ("alltoall", "pairwise", "4", "7B"),
+        )
+        for collective, algorithm, rank_size, data_size in scalar_cases:
+            with self.subTest(collective=collective):
+                result = self.run_cli(
+                    "traffic", "validate", collective,
+                    "--rank-size", rank_size,
+                    "--data-size", data_size,
+                    "--algorithm", algorithm,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)["ok"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            matrix = Path(directory) / "matrix.csv"
+            matrix.write_text("0,2,5\n7,0,11\n13,17,0\n", encoding="utf-8")
+            result = self.run_cli(
+                "traffic", "validate", "alltoallv",
+                "--rank-size", "3",
+                "--algorithm", "pairwise",
+                "--distribution", "matrix",
+                "--traffic-matrix", str(matrix),
+                "--verbose",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            detail = json.loads(result.stdout)
+            self.assertTrue(detail["ok"])
+            self.assertEqual(detail["contract"]["input_bytes_by_rank"], [7, 18, 30])
+
+    def test_v2_cli_writes_reduce_scatter_validation_without_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "traces" / "reduce-scatter.json"
+            arguments = (
+                "traffic",
+                "validate",
+                "reduce-scatter",
+                "--rank-size",
+                "5",
+                "--data-size",
+                "640B",
+                "--algorithm",
+                "recursive-halving",
+                "--output",
+                str(output),
+                "--verbose",
+            )
+            created = self.run_cli(*arguments)
+            refused = self.run_cli(*arguments)
+            overwritten = self.run_cli(*arguments, "--overwrite")
+
+            self.assertEqual(created.returncode, 0, created.stderr)
+            self.assertTrue(output.exists())
+            trace = json.loads(output.read_text(encoding="utf-8"))
+            self.assertTrue(trace["ok"])
+            self.assertEqual(
+                trace["final_holdings"]["0"]["chunk-0"], [0, 1, 2, 3, 4]
+            )
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("output already exists", refused.stderr)
+            self.assertEqual(overwritten.returncode, 0, overwritten.stderr)
+
+    def test_v2_cli_rejects_validation_overwrite_without_output(self):
+        result = self.run_cli(
+            "traffic",
+            "validate",
+            "allgather",
+            "--rank-size",
+            "4",
+            "--data-size",
+            "1KB",
+            "--algorithm",
+            "ring",
+            "--overwrite",
+        )
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--overwrite requires --output", result.stderr)
+
     def test_v2_writer_preserves_each_existing_schedule_phase_and_transfer(self):
         cases = [
             ("allreduce", "nhr", None),
             ("allreduce", "recursive-halving-doubling", None),
             ("alltoall", "pairwise", None),
-            ("alltoall", "scatter", 2),
         ]
         for collective, algorithm, peers_per_phase in cases:
             with self.subTest(collective=collective, algorithm=algorithm), tempfile.TemporaryDirectory() as directory:
@@ -1253,16 +1672,22 @@ class UbToolsCliTest(unittest.TestCase):
                 result = self.run_cli(*arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-                builder = get_algorithm(collective, algorithm).builder
+                algorithm_spec = get_algorithm(collective, algorithm)
                 if peers_per_phase is None:
-                    schedule = builder(4, 513)
+                    schedule = algorithm_spec.build(4, 513)
                 else:
-                    schedule = builder(4, 513, peers_per_phase=peers_per_phase)
+                    schedule = algorithm_spec.build(
+                        4, 513, peers_per_phase=peers_per_phase
+                    )
                 expected = [
-                    (str(phase.phase), str(operation.rank), str(operation.send_to), str(operation.tx_bytes))
+                    (
+                        str(phase.phase),
+                        str(transfer.sender),
+                        str(transfer.receiver),
+                        str(transfer.byte_length),
+                    )
                     for phase in schedule.phases
-                    for operation in phase.rank_ops
-                    if operation.send_to >= 0
+                    for transfer in phase.transfers
                 ]
                 with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
                     rows = list(csv.DictReader(traffic_file))
@@ -1383,11 +1808,18 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not allowed with argument --group-layout", result.stderr)
 
-    def test_peers_per_phase_is_scatter_only_and_range_checked(self):
+    def test_peers_per_phase_is_pairwise_policy_and_range_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            accepted = self.run_cli(
+                "traffic", "alltoall", "--host-count", "4", "--data-size", "7B",
+                "--algorithm", "pairwise", "--peers-per-phase", "2",
+                "--output-dir", str(Path(directory) / "case"),
+            )
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
         for algorithm, peers, message in (
-            ("pairwise", "2", "only valid with --algorithm scatter"),
-            ("scatter", "0", "must satisfy 1 <= K < group-size"),
-            ("scatter", "4", "must satisfy 1 <= K < group-size"),
+            ("pairwise", "0", "must satisfy 1 <= K < group-size"),
+            ("pairwise", "4", "must satisfy 1 <= K < group-size"),
         ):
             with self.subTest(algorithm=algorithm, peers=peers), tempfile.TemporaryDirectory() as directory:
                 result = self.run_cli(
@@ -1423,16 +1855,20 @@ class UbToolsCliTest(unittest.TestCase):
             with generated[0].open(newline="", encoding="utf-8") as traffic_file:
                 rows = list(csv.reader(traffic_file))
             self.assertEqual(rows[1:], [
-                ["0", "0", "1", "0", "URMA_WRITE", "7", "0ns", "0", ""],
-                ["1", "1", "0", "4", "URMA_WRITE", "7", "0ns", "0", ""],
-                ["2", "0", "1", "4", "URMA_WRITE", "7", "0ns", "1", "0"],
-                ["3", "1", "0", "0", "URMA_WRITE", "7", "0ns", "1", "0"],
+                ["0", "0", "1", "2", "URMA_WRITE", "7", "0ns", "0", ""],
+                ["1", "1", "0", "2", "URMA_WRITE", "7", "0ns", "0", ""],
+                ["2", "0", "1", "2", "URMA_WRITE", "7", "0ns", "1", "0"],
+                ["3", "1", "0", "2", "URMA_WRITE", "7", "0ns", "1", "0"],
             ])
 
     def test_version_and_each_available_help_level_are_discoverable(self):
         version = self.run_cli("--version")
         top_help = self.run_cli("--help")
         traffic_help = self.run_cli("traffic", "--help")
+        traffic_validate_help = self.run_cli("traffic", "validate", "--help")
+        allgather_validate_help = self.run_cli(
+            "traffic", "validate", "allgather", "--help"
+        )
         allreduce_help = self.run_cli("traffic", "allreduce", "--help")
         simai_help = self.run_cli("traffic", "convert-simai", "--help")
         topology_help = self.run_cli("topology", "--help")
@@ -1447,9 +1883,10 @@ class UbToolsCliTest(unittest.TestCase):
 
         self.assertEqual(version.returncode, 0, version.stderr)
         self.assertIn("interface v2", version.stdout)
-        self.assertIn("tools 2.0.0", version.stdout)
+        self.assertIn("tools 2.1.0", version.stdout)
         for result in (
-            top_help, traffic_help, allreduce_help, simai_help, topology_help,
+            top_help, traffic_help, traffic_validate_help, allgather_validate_help,
+            allreduce_help, simai_help, topology_help,
             topology_build_help, topology_check_help, topology_plot_help,
             case_help, case_show_help, case_check_help, trace_help, trace_parse_help,
         ):
@@ -1459,6 +1896,9 @@ class UbToolsCliTest(unittest.TestCase):
         self.assertNotIn("convert-simai", top_help.stdout)
         self.assertIn("allreduce", traffic_help.stdout)
         self.assertIn("convert-simai", traffic_help.stdout)
+        self.assertIn("validate", traffic_help.stdout)
+        self.assertIn("reduce-scatter", traffic_validate_help.stdout)
+        self.assertIn("recursive-doubling", allgather_validate_help.stdout)
         self.assertIn("--group-size", allreduce_help.stdout)
         self.assertIn("default: host-count", allreduce_help.stdout)
         self.assertIn("ring", allreduce_help.stdout)
@@ -1474,7 +1914,7 @@ class UbToolsCliTest(unittest.TestCase):
         self.assertIn("Example:", missing_top_command.stderr)
 
         self.assertNotEqual(missing_traffic_command.returncode, 0)
-        self.assertIn("Generate traffic.csv from a collective schedule", missing_traffic_command.stderr)
+        self.assertIn("Generate traffic.csv or validate", missing_traffic_command.stderr)
         self.assertIn("allreduce", missing_traffic_command.stderr)
         self.assertIn("options:", missing_traffic_command.stderr)
         self.assertIn("Example:", missing_traffic_command.stderr)

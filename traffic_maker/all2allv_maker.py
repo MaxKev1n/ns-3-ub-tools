@@ -5,66 +5,30 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 import argparse
-import csv
+from pathlib import Path
+
+from algorithms.all_to_all.pairwisev import build_a2a_pairwisev_from_byte_matrix
+from algorithms.writer import write_schedule_csv
 
 
 def rdma_writer(phase_send_list, args):
-    phase_delay = 10
-    taskId = -1
-    table = {'taskId':[],
-             'sourceNode':[],
-             'destNode':[],
-             'dataSize':[],
-             'opType':[],
-             'priority':[],
-             'delay':[],
-             'phaseId':[],
-             'dependOnPhases':[]}
+    byte_matrix = [
+        [0 for _ in range(args.all_host_num)]
+        for _ in range(args.all_host_num)
+    ]
     for send_dict in phase_send_list:
         for sender, recvers in send_dict.items():
             assert sender < 320
-            recever_count = {}
             for recver in recvers:
-                if recver in recever_count:
-                    recever_count[recver] += 1
-                else:
-                    recever_count[recver] = 1
-            for recver, token_num in recever_count.items():
                 assert recver < 320
-                if sender == recver: continue
-                taskId += 1
-                table['taskId'].append(taskId)
-                table['sourceNode'].append(sender)
-                table['destNode'].append(recver)
-                table['dataSize'].append(token_num * args.token_size)
-                table['opType'].append('URMA_WRITE')
-                table['priority'].append(7)
-                table['delay'].append(str(phase_delay) + 'ns')
-                table['phaseId'].append(0)
-                table['dependOnPhases'].append(-1)
-
-    with open(args.output_dir+'/traffic.csv', 'w', newline='', encoding='utf-8') as f:
-        writer = csv.writer(f)
-        # 写表头
-        header = ['taskId', 'sourceNodeId', 'destNodeId', 'dataSize(Byte)',
-                  'opType', 'priority', 'delay', 'phaseId', 'dependOnPhases']
-        writer.writerow(header)
-
-        # 写数据
-        rows = zip(table['taskId'],
-                   table['sourceNode'],
-                   table['destNode'],
-                   table['dataSize'],
-                   table['opType'],
-                   table['priority'],
-                   table['delay'],
-                   table['phaseId'],
-                   table['dependOnPhases'])
-
-        for row in rows:
-            # dependonPhases 如果是 -1 就留空，否则把 phaseId-1 转成字符串
-            dep = '' if row[-1] == -1 else str(row[-1])
-            writer.writerow((*row[:-1], dep))
+                byte_matrix[sender][recver] += args.token_size
+    schedule = build_a2a_pairwisev_from_byte_matrix(byte_matrix)
+    write_schedule_csv(
+        Path(args.output_dir) / "traffic.csv",
+        [list(range(args.all_host_num))],
+        schedule,
+        phase_delay="10ns",
+    )
 
 
 def plot_heatmap(matrix, args):
@@ -100,9 +64,9 @@ def alltoallv_random(args):
             send_list_t = []  # host_id将要发送给send_list中所有host，可能出现重复的目的host，此时应该将发送数据量x2
             for token_id in range(args.batch_size):
                 # 该token路由到一个共享专家上
-                send_list_t += route_shared_expert(token_id, args.shared_expert_host_ids, args.topK_shared)
+                send_list_t += route_shared_expert(args.shared_expert_host_ids, args.topK_shared)
                 # 该token路由到topK_route个路由专家上
-                send_list_t += route_expert(token_id, args.route_expert_host_ids, args.topK_route)
+                send_list_t += route_expert(args.route_expert_host_ids, args.topK_route)
 
             # 统计信息
             for recver in send_list_t:

@@ -26,6 +26,7 @@ python3 ub_tools.py traffic allgather --help
 python3 ub_tools.py traffic alltoall --help
 python3 ub_tools.py traffic alltoallv --help
 python3 ub_tools.py traffic convert-simai --help
+python3 ub_tools.py traffic validate --help
 ```
 
 ## Common options
@@ -49,11 +50,43 @@ overwritten by default.
 | AllReduce | `ring`, `nhr`, `recursive-halving-doubling` |
 | ReduceScatter | `ring`, `nhr`, `recursive-halving` |
 | AllGather | `ring`, `nhr`, `recursive-doubling` |
-| AllToAll | `pairwise`, `scatter` |
+| AllToAll | `pairwise` |
 | AllToAllV | `pairwise` |
 
-AllToAll `scatter` accepts `--peers-per-phase K`. It groups existing pairwise transfers into fewer
-phases without changing destinations or total bytes, and requires `1 <= K < group-size`.
+Algorithm selection is grounded as follows:
+
+- `ring` is the portable bandwidth-oriented baseline for AllGather and
+  ReduceScatter; NVIDIA NCCL implements ring kernels for both collectives;
+- the `recursive-doubling` AllGather name models binary Recursive Exchange;
+  it, recursive halving, and recursive halving-doubling use complete
+  FoldIn/active-exchange/FoldOut handling for arbitrary group sizes;
+- `nhr` matches HCCL's standalone AllGather and ReduceScatter NHR templates,
+  including step, peer, and slice calculations for non-power-of-two rank counts;
+  it is not a standard algorithm name shared by every collective library.
+
+`--data-size` is the complete logical input size at each rank. AllGather produces
+a gathered object of rank count times that size; AllToAll splits each rank's
+object by destination. Every builder emits a unified `Chunk`/`Transfer`/
+`CollectiveContract` schedule and it is validated before CSV lowering. See
+[`algorithms/ALGORITHM_SOURCES.md`](algorithms/ALGORITHM_SOURCES.md) for the
+implementation evidence.
+
+Every CSV write validates its schedule. The same validator can be run directly
+for AllGather, ReduceScatter, AllReduce, AllToAll, and AllToAllV:
+
+```bash
+python3 ub_tools.py traffic validate allgather \
+  --rank-size 4 \
+  --data-size 1KB \
+  --algorithm ring
+```
+
+Use `--verbose` for the contract, chunks, per-phase transfers, and holdings.
+Use `--output trace.json` to save it; existing files require `--overwrite`.
+
+AllToAll `pairwise` accepts `--peers-per-phase K`. It groups consecutive atomic
+phases without changing chunks, peers, transfers, or total wire bytes, and
+requires `1 <= K < group-size`. `scatter` is not a current algorithm name.
 
 ## Rank placement
 
@@ -97,8 +130,9 @@ python3 ub_tools.py traffic alltoallv \
   --output-dir ./case
 ```
 
-Local diagonal copies are omitted by default. Add `--include-local` to keep them; a single-rank
-AllToAllV requires this option.
+Local diagonal data is always satisfied by the contract. Add `--include-local`
+only when CSV self tasks are required. Without it, a single-rank operation is
+valid and writes no task. Matrix zero cells produce neither chunks nor network transfers.
 
 ## SimAI conversion
 

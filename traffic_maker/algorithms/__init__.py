@@ -6,7 +6,6 @@ This package is the canonical home for algorithm modeling code.
 from .algos import (  # noqa: F401
     AVAILABLE_ALGOS,
     generate_a2a_pairwise_logic_comm_pairs,
-    generate_a2a_scatter_logic_comm_pairs,
     generate_ar_NHR_logic_comm_pairs,
     generate_ar_RHD_logic_comm_pairs,
     generate_ar_ring_logic_comm_pairs,
@@ -14,11 +13,13 @@ from .algos import (  # noqa: F401
     print_logic_comm_pairs_by_phase,
 )
 
-from .schedule import (  # noqa: F401
-    Phase,
-    RankOp,
-    Schedule,
-    pretty_print_schedule,
+from .collective_ir import (  # noqa: F401
+    AtomicPhase,
+    Chunk,
+    CollectiveContract,
+    CollectiveSchedule,
+    Transfer,
+    TransferOperation,
 )
 
 from .all_reduce.nhr import (  # noqa: F401

@@ -28,6 +28,7 @@ python3 ub_tools.py traffic allgather --help
 python3 ub_tools.py traffic alltoall --help
 python3 ub_tools.py traffic alltoallv --help
 python3 ub_tools.py traffic convert-simai --help
+python3 ub_tools.py traffic validate --help
 ```
 
 ## 通用参数
@@ -45,16 +46,48 @@ python3 ub_tools.py traffic convert-simai --help
 
 ## 算法
 
+面向研究人员的完整通信过程、阶段复杂度、适用场景和当前建模边界见
+[集合通信算法说明](ALGORITHMS.md)。
+
 | 集合通信 | `--algorithm` |
 | --- | --- |
 | AllReduce | `ring`、`nhr`、`recursive-halving-doubling` |
 | ReduceScatter | `ring`、`nhr`、`recursive-halving` |
 | AllGather | `ring`、`nhr`、`recursive-doubling` |
-| AllToAll | `pairwise`、`scatter` |
+| AllToAll | `pairwise` |
 | AllToAllV | `pairwise` |
 
-AllToAll `scatter` 可以用 `--peers-per-phase K` 把现有 pairwise 传输分组到更少的 phase；
-它不改变目的节点和总字节数，要求 `1 <= K < group-size`。
+算法选择依据：
+
+- `ring` 是 AllGather 和 ReduceScatter 的通用带宽型基线，NVIDIA NCCL 主线源码直接实现了
+  两者的 ring kernel；
+- AllGather 的 `recursive-doubling` 名称对应二进制 Recursive Exchange；它与
+  `recursive-halving`、`recursive-halving-doubling` 一样，对非 2 次幂 rank 数执行完整
+  FoldIn/active exchange/FoldOut；
+- `nhr` 对齐 HCCL 官方独立 AllGather/ReduceScatter NHR template，包括非 2 次幂 rank 数的
+  step、peer 和 slice 计算；它不是所有通信库共有的标准名称。
+
+这里的 `--data-size` 表示每个 rank 的完整逻辑输入大小。AllGather 的最终聚合对象大小为
+rank 数乘以该值；AllToAll 将每-rank 对象按目的 rank 分配。所有 builder 先生成统一的
+`Chunk`/`Transfer`/`CollectiveContract` schedule，并在写 CSV 前自动验证。算法实现与依据见
+[`algorithms/ALGORITHM_SOURCES.md`](algorithms/ALGORITHM_SOURCES.md)。
+
+可独立运行语义验证器，查看每轮各 rank 交换的块及最终持有状态；它覆盖 AllGather、ReduceScatter、
+AllReduce、AllToAll 和 AllToAllV：
+
+```bash
+python3 ub_tools.py traffic validate allgather \
+  --rank-size 4 \
+  --data-size 1KB \
+  --algorithm ring
+```
+
+添加 `--verbose` 可输出 contract、chunk 和 phase 后 holdings。用 `--output trace.json` 可保存稳定
+JSON 工件；默认直接写到 stdout。已有输出不会被覆盖，必须显式加 `--overwrite`。验证器的规则和
+网络 fidelity 边界见 [集合通信算法说明](ALGORITHMS.md)。
+
+AllToAll `pairwise` 可使用 `--peers-per-phase K` 合并连续 atomic phase；它不改变 chunk、peer、
+transfer 集合或总 wire bytes，要求 `1 <= K < group-size`。`scatter` 不是当前算法名。
 
 ## Rank 放置
 
@@ -113,8 +146,9 @@ python3 ub_tools.py traffic alltoallv \
   --output-dir ./case
 ```
 
-默认忽略对角线上的本地复制；需要保留时添加 `--include-local`。单 rank AllToAllV 必须使用
-该选项。
+对角线上的本地数据始终由 contract 直接满足；添加 `--include-local` 时 CSV 才会包含本地写行。
+不使用该选项时，单 rank AllToAllV 仍然合法，但不会产生 task。matrix 中的零单元不生成
+chunk 或网络 transfer；`uniform` 与固定 `--seed` 的 `random` 都按每个 source 的 `--data-size` 生成。
 
 ## SimAI 转换
 

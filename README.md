@@ -22,6 +22,7 @@ uv pip install -r requirements.txt
 python3 ub_tools.py --help
 python3 ub_tools.py topology --help
 python3 ub_tools.py traffic --help
+python3 ub_tools.py traffic validate --help
 python3 ub_tools.py case --help
 python3 ub_tools.py trace --help
 ```
@@ -104,10 +105,26 @@ python3 scratch/ns-3-ub-tools/ub_tools.py traffic allreduce \
 | AllReduce | `ring`、`nhr`、`recursive-halving-doubling` |
 | ReduceScatter | `ring`、`nhr`、`recursive-halving` |
 | AllGather | `ring`、`nhr`、`recursive-doubling` |
-| AllToAll | `pairwise`、`scatter` |
+| AllToAll | `pairwise`（可选 `--peers-per-phase`） |
 | AllToAllV | `matrix`、`uniform`、`random` |
 
 完整参数和 placement 示例见 [流量生成说明](traffic_maker/README.md) 。
+各算法的通信过程、阶段复杂度和建模边界见
+[集合通信算法说明](traffic_maker/ALGORITHMS.md) 。
+
+所有 collective 在写入 `traffic.csv` 前都会自动验证 Chunk/Transfer/Contract 的语义。也可从同一入口
+独立输出逐轮状态；验证覆盖 AllGather、ReduceScatter、AllReduce、AllToAll 和 AllToAllV：
+
+```bash
+python3 scratch/ns-3-ub-tools/ub_tools.py traffic validate allgather \
+  --rank-size 4 \
+  --data-size 1KB \
+  --algorithm ring
+```
+
+默认 JSON 是紧凑摘要。添加 `--verbose` 可检查 contract、每个 transfer 和 phase 后 holdings；使用
+`--output trace.json` 保存工件，已有文件必须显式加 `--overwrite` 才会替换。`0B` 对非 V collective
+是合法的每-rank 输入；matrix AllToAllV 的每个零单元不会产生网络 transfer。
 
 ### 3. 检查 case
 

@@ -9,8 +9,13 @@ import sys
 from pathlib import Path
 
 from traffic_maker.algorithms.registry import algorithm_names, collective_names
+from traffic_maker.algorithms.semantic_validator import (
+    SemanticValidationError,
+    validate_collective_schedule,
+    validate_semantic_schedule,
+)
 from traffic_maker.simai_flow_to_traffic import convert, read_jsonl, read_rank_map
-from traffic_maker.v2 import TrafficRequest, write_traffic
+from traffic_maker.v2 import TrafficRequest, build_alltoallv_schedule, write_traffic
 from structured_case import (
     compile_structured_routes,
     export_structured_config,
@@ -22,7 +27,7 @@ from trace_analysis.api import parse_trace_case
 
 
 INTERFACE_VERSION = "v2"
-TOOLS_VERSION = "2.0.0"
+TOOLS_VERSION = "2.1.0"
 
 STRUCTURED_OUTPUT_FILES = (
     "structured_topology.txt",
@@ -51,11 +56,11 @@ def require_available_outputs(output_dir: Path, names: tuple[str, ...]) -> None:
 
 def parse_data_size(value: str) -> int:
     normalized = value.upper()
-    match = re.fullmatch(r"([1-9][0-9]*)(B|KB|MB|GB)?", normalized)
+    match = re.fullmatch(r"(0|[1-9][0-9]*)(B|KB|MB|GB)?", normalized)
     if match is None:
         raise argparse.ArgumentTypeError(
-            "data-size must be a positive integer with B, KB, MB, or GB; "
-            "for example 1024B, 1KB, 1MB, or 1GB"
+            "data-size must be a positive integer with B, KB, MB, or GB, or 0B; "
+            "for example 1024B, 1KB, 1MB, or 1GB; zero bytes use 0B"
         )
     multipliers = {
         "GB": 1024**3,
@@ -88,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
     traffic_parser = commands.add_parser(
         "traffic",
-        description="Generate traffic.csv from a collective schedule.",
+        description="Generate traffic.csv or validate collective block semantics.",
         epilog="Example: python3 ub_tools.py traffic allreduce --help",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -128,6 +133,84 @@ def build_parser() -> argparse.ArgumentParser:
     simai_parser.add_argument("--op-type", default="URMA_WRITE", help="traffic.csv opType")
     simai_parser.add_argument("--priority", type=int, default=7, help="traffic.csv priority")
     simai_parser.add_argument("--delay", default="0ns", help="traffic.csv delay")
+
+    validate_parser = collectives.add_parser(
+        "validate",
+        description="Validate collective block semantics without writing traffic.csv.",
+        epilog="Example: python3 ub_tools.py traffic validate allgather --help",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    validate_parser.set_defaults(_current_parser=validate_parser)
+    validation_collectives = validate_parser.add_subparsers(dest="validation_collective")
+    for collective in (
+        "allgather",
+        "reduce-scatter",
+        "allreduce",
+        "alltoall",
+        "alltoallv",
+    ):
+        display_name = {
+            "allgather": "AllGather",
+            "reduce-scatter": "ReduceScatter",
+            "allreduce": "AllReduce",
+            "alltoall": "AllToAll",
+            "alltoallv": "AllToAllV",
+        }[collective]
+        example_algorithm = {
+            "allgather": "ring",
+            "reduce-scatter": "ring",
+            "allreduce": "ring",
+            "alltoall": "pairwise",
+            "alltoallv": "pairwise",
+        }[collective]
+        example_input = (
+            "--distribution uniform --data-size 1KB"
+            if collective == "alltoallv"
+            else "--data-size 1KB"
+        )
+        validation_parser = validation_collectives.add_parser(
+            collective,
+            description=f"Validate an {display_name} schedule by tracking every block.",
+            epilog=(
+                f"Example: python3 ub_tools.py traffic validate {collective} "
+                f"--rank-size 4 {example_input} --algorithm {example_algorithm}"
+            ),
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        validation_parser.set_defaults(_current_parser=validation_parser)
+        validation_parser.add_argument(
+            "--rank-size", type=int, required=True, help="number of ranks in the collective"
+        )
+        validation_parser.add_argument(
+            "--data-size",
+            type=parse_data_size,
+            required=collective != "alltoallv",
+            help="logical input bytes per rank (B, KB, MB, or GB)",
+        )
+        validation_parser.add_argument(
+            "--algorithm",
+            choices=algorithm_names(collective),
+            required=True,
+            help="schedule algorithm",
+        )
+        validation_parser.add_argument(
+            "--output", type=Path, help="optional JSON trace output path"
+        )
+        validation_parser.add_argument(
+            "--overwrite", action="store_true", help="replace an existing JSON output"
+        )
+        validation_parser.add_argument(
+            "--verbose", action="store_true", help="include contract and per-phase state"
+        )
+        if collective == "alltoallv":
+            validation_parser.add_argument(
+                "--distribution",
+                choices=("matrix", "uniform", "random"),
+                required=True,
+            )
+            validation_parser.add_argument("--traffic-matrix", type=Path)
+            validation_parser.add_argument("--seed", type=int)
+            validation_parser.add_argument("--include-local", action="store_true")
 
     topology_parser = commands.add_parser(
         "topology",
@@ -376,6 +459,53 @@ def main() -> int:
             f"phases={stats['phases']} collectives={stats['collectives']} "
             f"total_bytes={stats['total_bytes']}"
         )
+        return 0
+    if args.command == "traffic" and args.collective == "validate":
+        if args.validation_collective is None:
+            args._current_parser.print_help(file=sys.stderr)
+            return 2
+        try:
+            if args.rank_size <= 0:
+                raise ValueError("rank-size must be positive")
+            if args.overwrite and args.output is None:
+                raise ValueError("--overwrite requires --output")
+            if args.validation_collective == "alltoallv":
+                request = TrafficRequest(
+                    collective="alltoallv",
+                    data_size=args.data_size,
+                    algorithm=args.algorithm,
+                    output_dir=Path("."),
+                    distribution=args.distribution,
+                    traffic_matrix=args.traffic_matrix,
+                    seed=args.seed,
+                    include_local=args.include_local,
+                )
+                result = validate_semantic_schedule(
+                    build_alltoallv_schedule(request, args.rank_size),
+                    verbose=args.verbose,
+                )
+            else:
+                result = validate_collective_schedule(
+                    args.validation_collective,
+                    args.algorithm,
+                    args.rank_size,
+                    args.data_size,
+                    verbose=args.verbose,
+                )
+            payload = json.dumps(result, indent=2) + "\n"
+            if args.output is not None:
+                if args.output.exists() and not args.overwrite:
+                    raise ValueError(
+                        f"output already exists: {args.output}; use --overwrite to replace"
+                    )
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(payload, encoding="utf-8")
+        except (OSError, SemanticValidationError, ValueError) as error:
+            parser.error(str(error))
+        if args.output is None:
+            print(payload, end="")
+        else:
+            print(f"semantic validation trace written to: {args.output}")
         return 0
     if args.command == "topology":
         if args.topology_command is None:

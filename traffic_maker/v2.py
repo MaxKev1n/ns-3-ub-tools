@@ -4,7 +4,6 @@ import csv
 from dataclasses import dataclass
 from pathlib import Path
 from .algorithms.all_to_all.pairwisev import (
-    build_a2a_pairwisev_from_byte_matrix,
     build_random_byte_matrix,
     build_uniform_byte_matrix,
 )
@@ -143,9 +142,7 @@ def _read_byte_matrix(path: Path) -> list[list[int]]:
     return matrix
 
 
-def _build_alltoallv_schedule(request: TrafficRequest, group_size: int):
-    if group_size == 1 and not request.include_local:
-        raise ValueError("single-rank AllToAllV requires --include-local")
+def build_alltoallv_schedule(request: TrafficRequest, group_size: int):
     distribution = request.distribution
     if distribution not in {"matrix", "uniform", "random"}:
         raise ValueError("distribution must be matrix, uniform, or random")
@@ -160,14 +157,12 @@ def _build_alltoallv_schedule(request: TrafficRequest, group_size: int):
     else:
         if request.traffic_matrix is not None:
             raise ValueError("traffic-matrix is only valid with --distribution matrix")
-        if request.data_size is None or request.data_size <= 0:
+        if request.data_size is None or request.data_size < 0:
             raise ValueError(f"data-size is required with --distribution {distribution}")
         if distribution == "uniform":
             if request.seed is not None:
                 raise ValueError("seed is only valid with --distribution random")
-            matrix = build_uniform_byte_matrix(
-                group_size, request.data_size, include_local=request.include_local
-            )
+            matrix = build_uniform_byte_matrix(group_size, request.data_size)
         else:
             if request.seed is None:
                 raise ValueError("seed is required with --distribution random")
@@ -175,14 +170,13 @@ def _build_alltoallv_schedule(request: TrafficRequest, group_size: int):
                 group_size,
                 request.data_size,
                 seed=request.seed,
-                include_local=request.include_local,
             )
     if len(matrix) != group_size:
         raise ValueError(
             f"traffic-matrix must be {group_size} x {group_size} for this group-size"
         )
-    return build_a2a_pairwisev_from_byte_matrix(
-        matrix, include_local=request.include_local
+    return get_algorithm("alltoallv", request.algorithm).build_matrix(
+        matrix
     )
 
 
@@ -191,7 +185,17 @@ def write_traffic(request: TrafficRequest) -> Path:
         raise ValueError("host-count must be positive")
     if request.group_size is not None and request.group_size <= 0:
         raise ValueError("group-size must be positive")
-    if request.data_size is not None and request.data_size <= 0:
+    zero_byte_collective = request.collective in {
+        "allgather",
+        "allreduce",
+        "reduce-scatter",
+        "alltoall",
+        "alltoallv",
+    }
+    if request.data_size is not None and (
+        request.data_size < 0
+        or (request.data_size == 0 and not zero_byte_collective)
+    ):
         raise ValueError("data-size must be positive")
     try:
         algorithm = get_algorithm(request.collective, request.algorithm)
@@ -199,25 +203,27 @@ def write_traffic(request: TrafficRequest) -> Path:
         raise ValueError(
             f"unsupported algorithm for {request.collective}: {request.algorithm}"
         ) from error
-    builder = algorithm.builder
-
     rank_groups = _resolve_rank_groups(request)
     group_size = len(rank_groups[0])
     if request.collective == "alltoallv":
         if request.peers_per_phase is not None:
-            raise ValueError("peers-per-phase is only valid with --algorithm scatter")
-        schedule = _build_alltoallv_schedule(request, group_size)
-    elif request.algorithm == "scatter":
+            raise ValueError("peers-per-phase is only valid with pairwise AllToAll")
+        schedule = build_alltoallv_schedule(request, group_size)
+    elif request.collective == "alltoall" and request.algorithm == "pairwise":
         peers_per_phase = 1 if request.peers_per_phase is None else request.peers_per_phase
-        if not 1 <= peers_per_phase < group_size:
+        if peers_per_phase < 1 or (
+            group_size > 1 and peers_per_phase >= group_size
+        ):
             raise ValueError("peers-per-phase must satisfy 1 <= K < group-size")
-        schedule = builder(group_size, request.data_size, peers_per_phase=peers_per_phase)
+        schedule = algorithm.build(
+            group_size, request.data_size, peers_per_phase=peers_per_phase
+        )
     else:
         if request.peers_per_phase is not None:
-            raise ValueError("peers-per-phase is only valid with --algorithm scatter")
+            raise ValueError("peers-per-phase is only valid with pairwise AllToAll")
         if request.data_size is None:
             raise ValueError("data-size is required")
-        schedule = builder(group_size, request.data_size)
+        schedule = algorithm.build(group_size, request.data_size)
 
     output_path = request.output_dir / "traffic.csv"
     if output_path.exists():

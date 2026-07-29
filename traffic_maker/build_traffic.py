@@ -87,8 +87,6 @@ def parse_args():
                         help='Per-participant total data volume for one collective (B/KB/MB/GB); algo will slice/partition per phase internally')
     parser.add_argument('-a', '--algo', type=str, required=True, choices=legacy_algorithm_names(),
                         help='Collective communication algorithm')
-    parser.add_argument('--scatter-k', dest='scatter_k', type=int, default=1,
-                        help='Only for a2a_scatter: merge every k pairwise phases into one (1 <= k < comm_size)')
     parser.add_argument('-d', '--phase-delay', dest='phase_delay', type=int, default=0,
                         help='Inter-phase delay between phases (ns)')
     parser.add_argument('-o', '--output-dir', dest='output_dir', type=str, default='./output',
@@ -96,6 +94,8 @@ def parse_args():
     parser.add_argument('--rank-mapping', dest='rank_mapping', type=str, default='linear',
                         choices=['linear', 'round-robin'],
                         help='Strategy for assigning ranks to communication domains (default: linear)')
+    parser.add_argument('--peers-per-phase', type=int,
+                        help='Pairwise AllToAll peers grouped into one phase')
 
     return parser.parse_args()
 
@@ -106,7 +106,6 @@ if __name__ == "__main__":
     comm_size = args.comm_size
     comm_byte = parse_size(args.comm_byte)
     algo = args.algo
-    scatter_k = args.scatter_k
     phase_delay = args.phase_delay
     rank_mapping = args.rank_mapping
 
@@ -119,9 +118,11 @@ if __name__ == "__main__":
 
     algorithm = get_legacy_algorithm(algo)
     builder_options = dict(algorithm.legacy_options)
-    if algo == 'a2a_scatter':
-        builder_options['peers_per_phase'] = int(scatter_k)
-    schedule = algorithm.builder(int(comm_size), int(comm_byte), **builder_options)
+    if args.peers_per_phase is not None:
+        if algo != 'a2a_pairwise':
+            raise ValueError("--peers-per-phase is only valid with a2a_pairwise")
+        builder_options['peers_per_phase'] = args.peers_per_phase
+    schedule = algorithm.build(int(comm_size), int(comm_byte), **builder_options)
     print(f"phases: {len(schedule.phases)}")
 
     if os.path.exists(output_dir):
