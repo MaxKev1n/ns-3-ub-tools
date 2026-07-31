@@ -54,6 +54,9 @@ def build_topology():
     # 根据数据中心网络拓扑结构建立连接:
     # 1. 主机连接到叶子交换机
     # 2. 叶子交换机与脊椎交换机全连接
+    # Fiber propagation is approximately 2e8 m/s, or 5 ns per meter.
+    # A 20m one-way fiber therefore corresponds to about 100ns; set each
+    # link delay from the physical topology when the length is known.
     # =============================
     for host_id in range(host_num):
         host_id = host_id
