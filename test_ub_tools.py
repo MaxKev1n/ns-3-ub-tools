@@ -59,7 +59,7 @@ LEGACY_CLI = REPO_ROOT / "traffic_maker" / "build_traffic.py"
 
 LEGACY_TRAFFIC_FIXTURES = {
     "a2a_pairwise": (
-        b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
+        b"taskId,sourceNode,destNode,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
         b"0,0,1,2,URMA_WRITE,7,0ns,0,\r\n"
         b"1,1,2,2,URMA_WRITE,7,0ns,0,\r\n"
         b"2,2,0,3,URMA_WRITE,7,0ns,0,\r\n"
@@ -68,7 +68,7 @@ LEGACY_TRAFFIC_FIXTURES = {
         b"5,2,1,2,URMA_WRITE,7,0ns,1,0\r\n"
     ),
     "ar_rhd": (
-        b"taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
+        b"taskId,sourceNode,destNode,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\r\n"
         b"0,0,1,7,URMA_WRITE,7,0ns,0,\r\n"
         b"1,1,2,2,URMA_WRITE,7,0ns,1,0\r\n"
         b"2,2,1,5,URMA_WRITE,7,0ns,1,0\r\n"
@@ -93,7 +93,7 @@ class UbToolsCliTest(unittest.TestCase):
     def write_shared_case_files(case: Path) -> None:
         (case / "network_attribute.txt").write_text("", encoding="utf-8")
         (case / "traffic.csv").write_text(
-            "taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\n"
+            "taskId,sourceNode,destNode,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\n"
             "0,0,1,8,URMA_WRITE,7,0ns,0,\n",
             encoding="utf-8",
         )
@@ -459,14 +459,14 @@ class UbToolsCliTest(unittest.TestCase):
             (case / "network_attribute.txt").write_text("", encoding="utf-8")
 
             (case / "traffic.csv").write_text(
-                "taskId,sourceNodeId,destNodeId,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\n"
+                "taskId,sourceNode,destNode,dataSize(Byte),opType,priority,delay,phaseId,dependOnPhases\n"
                 "0,9,1,8,URMA_WRITE,7,0ns,0,\n",
                 encoding="utf-8",
             )
             bad_traffic = self.run_cli("case", "check", str(case))
             self.assertNotEqual(bad_traffic.returncode, 0)
             self.assertIn("traffic.csv:2", bad_traffic.stderr)
-            self.assertIn("unknown sourceNodeId 9", bad_traffic.stderr)
+            self.assertIn("unknown sourceNode 9", bad_traffic.stderr)
 
             self.write_shared_case_files(case)
             (case / "routing_table.csv").write_text(
@@ -503,7 +503,7 @@ class UbToolsCliTest(unittest.TestCase):
             runlog = case / "runlog"
             runlog.mkdir(parents=True)
             (case / "traffic.csv").write_text(
-                "taskId,sourceNodeId,destNodeId,dataSize(Byte)\n"
+                "taskId,sourceNode,destNode,dataSize(Byte)\n"
                 "0,0,1,1000\n",
                 encoding="utf-8",
             )
@@ -589,8 +589,8 @@ class UbToolsCliTest(unittest.TestCase):
                 [
                     [
                         "taskId",
-                        "sourceNodeId",
-                        "destNodeId",
+                        "sourceNode",
+                        "destNode",
                         "dataSize(Byte)",
                         "opType",
                         "priority",
@@ -783,8 +783,8 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertEqual(
                 [
                     (
-                        row["sourceNodeId"],
-                        row["destNodeId"],
+                        row["sourceNode"],
+                        row["destNode"],
                         row["dataSize(Byte)"],
                         row["delay"],
                         row["phaseId"],
@@ -932,7 +932,7 @@ class UbToolsCliTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as file:
                 rows = list(csv.DictReader(file))
-            local_rows = [row for row in rows if row["sourceNodeId"] == row["destNodeId"]]
+            local_rows = [row for row in rows if row["sourceNode"] == row["destNode"]]
             self.assertEqual(len(local_rows), 2)
             self.assertEqual({row["phaseId"] for row in local_rows}, {"0"})
 
@@ -948,8 +948,8 @@ class UbToolsCliTest(unittest.TestCase):
             with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as file:
                 rows = list(csv.DictReader(file))
             self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["sourceNodeId"], "0")
-            self.assertEqual(rows[0]["destNodeId"], "0")
+            self.assertEqual(rows[0]["sourceNode"], "0")
+            self.assertEqual(rows[0]["destNode"], "0")
             self.assertEqual(rows[0]["dataSize(Byte)"], "4")
 
     def test_alltoallv_single_rank_without_local_lowering_writes_no_task(self):
@@ -1692,7 +1692,7 @@ class UbToolsCliTest(unittest.TestCase):
                 with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
                     rows = list(csv.DictReader(traffic_file))
                 actual = [
-                    (row["phaseId"], row["sourceNodeId"], row["destNodeId"], row["dataSize(Byte)"])
+                    (row["phaseId"], row["sourceNode"], row["destNode"], row["dataSize(Byte)"])
                     for row in rows
                 ]
                 self.assertEqual(actual, expected)
@@ -1710,10 +1710,10 @@ class UbToolsCliTest(unittest.TestCase):
             with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
                 rows = list(csv.DictReader(traffic_file))
             first_group_nodes = {
-                int(row["sourceNodeId"]) for row in rows if int(row["phaseId"]) < 6
+                int(row["sourceNode"]) for row in rows if int(row["phaseId"]) < 6
             }
             second_group_nodes = {
-                int(row["sourceNodeId"]) for row in rows if int(row["phaseId"]) >= 6
+                int(row["sourceNode"]) for row in rows if int(row["phaseId"]) >= 6
             }
             self.assertEqual(first_group_nodes, {0, 2, 4, 6})
             self.assertEqual(second_group_nodes, {1, 3, 5, 7})
@@ -1736,7 +1736,7 @@ class UbToolsCliTest(unittest.TestCase):
             with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
                 rows = list(csv.DictReader(traffic_file))
             self.assertEqual(
-                [(row["sourceNodeId"], row["destNodeId"]) for row in rows],
+                [(row["sourceNode"], row["destNode"]) for row in rows],
                 [("17", "9"), ("9", "17"), ("17", "9"), ("9", "17"),
                  ("4", "12"), ("12", "4"), ("4", "12"), ("12", "4")],
             )
@@ -1760,7 +1760,7 @@ class UbToolsCliTest(unittest.TestCase):
             with (output_dir / "traffic.csv").open(newline="", encoding="utf-8") as traffic_file:
                 rows = list(csv.DictReader(traffic_file))
             self.assertEqual(
-                {int(row["sourceNodeId"]) for row in rows},
+                {int(row["sourceNode"]) for row in rows},
                 {7, 8, 9},
             )
 

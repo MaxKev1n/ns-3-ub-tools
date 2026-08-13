@@ -10,8 +10,8 @@ from .semantic_validator import validate_semantic_schedule
 
 TRAFFIC_HEADER = [
     "taskId",
-    "sourceNodeId",
-    "destNodeId",
+    "sourceNode",
+    "destNode",
     "dataSize(Byte)",
     "opType",
     "priority",

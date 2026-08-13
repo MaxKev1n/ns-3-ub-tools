@@ -42,14 +42,14 @@ def _read_required_csv(path: Path, required_fields: set[str]):
 
 def _validate_traffic(path: Path, node_ids: set[int]) -> int:
     required = {
-        "taskId", "sourceNodeId", "destNodeId", "dataSize(Byte)", "opType",
+        "taskId", "sourceNode", "destNode", "dataSize(Byte)", "opType",
         "priority", "delay", "phaseId", "dependOnPhases",
     }
     count = 0
     for row_num, row in _read_required_csv(path, required):
         try:
-            source = int(row["sourceNodeId"])
-            destination = int(row["destNodeId"])
+            source = int(row["sourceNode"])
+            destination = int(row["destNode"])
             data_size = int(row["dataSize(Byte)"])
             int(row["taskId"])
             int(row["phaseId"])
@@ -58,9 +58,9 @@ def _validate_traffic(path: Path, node_ids: set[int]) -> int:
         except (TypeError, ValueError) as error:
             raise ValueError(f"{path}:{row_num}: invalid numeric field") from error
         if source not in node_ids:
-            raise ValueError(f"{path}:{row_num}: unknown sourceNodeId {source}")
+            raise ValueError(f"{path}:{row_num}: unknown sourceNode {source}")
         if destination not in node_ids:
-            raise ValueError(f"{path}:{row_num}: unknown destNodeId {destination}")
+            raise ValueError(f"{path}:{row_num}: unknown destNode {destination}")
         if data_size < 0:
             raise ValueError(f"{path}:{row_num}: dataSize(Byte) must be non-negative")
         count += 1
