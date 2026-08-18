@@ -58,6 +58,37 @@ def parse_file_tx(file_path):
 
     return first_timestamp, last_timestamp, total_packet_size
 
+
+def _parse_csv_port_file(file_path, event_name, subtract_last):
+    total_packet_size = 0
+    first_timestamp = None
+    last_timestamp = None
+    first_packet_size = 0
+    last_packet_size = 0
+
+    with open(file_path, newline='') as file:
+        for row in csv.DictReader(file):
+            if (row.get('event') or '').strip() != event_name:
+                continue
+            try:
+                if row.get('time_ps'):
+                    timestamp = float(row['time_ps']) / 1_000_000.0
+                else:
+                    timestamp = float(row['time_ns']) / 1000.0
+                packet_size = int(row['packet_size_bytes'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if first_timestamp is None:
+                first_timestamp = timestamp
+                first_packet_size = packet_size
+            last_timestamp = timestamp
+            last_packet_size = packet_size
+            total_packet_size += packet_size
+
+    if total_packet_size > 0:
+        total_packet_size -= last_packet_size if subtract_last else first_packet_size
+    return first_timestamp, last_timestamp, total_packet_size
+
 def parse_file_name(file_name):
     match = re.search(r'node_(\d+)_port_(\d+)', file_name)
     if match:
@@ -72,11 +103,20 @@ def process_files(directory, output_csv):
     typename_tx = "Tx"
     typename_rx = "Rx"
     
-    for filename in os.listdir(directory):
-        if re.match(r'PortTrace_node_\d+_port_\d+\.tr', filename):
+    for filename in sorted(os.listdir(directory)):
+        if re.match(r'PortTrace_node_\d+_port_\d+\.(?:tr|csv)$', filename):
             file_path = os.path.join(directory, filename)
             node_id, port_id = parse_file_name(filename)
-            first_timestamp, last_timestamp, total_packet_size = parse_file(file_path)
+            if filename.endswith('.csv'):
+                first_timestamp, last_timestamp, total_packet_size = _parse_csv_port_file(
+                    file_path, 'Port Rx', subtract_last=False
+                )
+                first_timestamp_tx, last_timestamp_tx, total_packet_size_tx = _parse_csv_port_file(
+                    file_path, 'Port Tx', subtract_last=True
+                )
+            else:
+                first_timestamp, last_timestamp, total_packet_size = parse_file(file_path)
+                first_timestamp_tx, last_timestamp_tx, total_packet_size_tx = parse_file_tx(file_path)
             if first_timestamp is not None and last_timestamp is not None:
                 time_diff = last_timestamp - first_timestamp
                 if time_diff > 0:
@@ -84,7 +124,6 @@ def process_files(directory, output_csv):
                 else:
                     average_rate = 0
                 results.append((node_id, port_id, typename_rx, first_timestamp, last_timestamp, total_packet_size, average_rate))
-            first_timestamp_tx, last_timestamp_tx, total_packet_size_tx = parse_file_tx(file_path)
             if first_timestamp_tx is not None and last_timestamp_tx is not None:
                 time_diff = last_timestamp_tx - first_timestamp_tx
                 if time_diff > 0:

@@ -119,6 +119,9 @@ python3 scratch/ns-3-ub-tools/ub_tools.py trace parse \
 
 The command writes `task_statistics.csv` and `throughput.csv`.
 
+Current ns-3-UB runs write fixed-header CSV traces under `runlog/` (with integer `time_ps`
+timestamps). The task and port parsers also read legacy prose `.tr` runlogs for replay.
+
 ## Python topology interface
 
 A Python topology source should expose a no-argument `build_topology()` function:

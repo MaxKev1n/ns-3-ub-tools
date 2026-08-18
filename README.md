@@ -160,6 +160,9 @@ python3 scratch/ns-3-ub-tools/ub_tools.py trace parse \
 
 输出 `task_statistics.csv` 和 `throughput.csv`。
 
+当前 ns-3-UB 运行会在 `runlog/` 下写入带固定表头的 CSV trace，时间列使用整数 `time_ps`。
+任务和端口解析器仍兼容旧的 `.tr` 文本 runlog，便于重放历史结果。
+
 完整的仿真启动说明见 `ns-3-ub` 仓库的
 [scratch 使用说明](https://gitcode.com/open-usim/ns-3-ub/blob/next/scratch/README.md) 。
 

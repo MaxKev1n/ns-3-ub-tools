@@ -5,6 +5,22 @@ from glob import glob
 import re
 import sys
 
+
+def _timestamp_from_csv_row(row):
+    """Return a CSV trace timestamp in the microsecond unit used by reports."""
+    value = (row.get('time_ps') or '').strip()
+    if value:
+        return float(value) / 1_000_000.0
+    value = (row.get('time_ns') or '').strip()
+    if value:
+        return float(value) / 1000.0
+    return None
+
+
+def _task_id_from_csv_row(row):
+    value = (row.get('task_id') or '').strip()
+    return value or None
+
 # 定义字段提取函数
 def extract_task_fields(line):
     match = re.match(r'\[(.*?)\] (.*?),.*?taskId: (\d+)', line)
@@ -32,6 +48,45 @@ def extract_packet_fields(line):
             return {'task_id': task_id, 'timestamp': timestamp, 'event': event}
     return None
 
+
+def extract_task_fields_csv(row):
+    event = (row.get('event') or '').strip()
+    if event not in {
+        'WQE Starts',
+        'WQE Completes',
+        'MEM Task Starts',
+        'MEM Task Completes',
+    }:
+        return None
+    task_id = _task_id_from_csv_row(row)
+    timestamp = _timestamp_from_csv_row(row)
+    if task_id is None or timestamp is None:
+        return None
+    if event in {'WQE Starts', 'MEM Task Starts'}:
+        normalized_event = 'Starts'
+    else:
+        normalized_event = 'Completes'
+    return {
+        'task_id': task_id,
+        'timestamp': timestamp,
+        'event': normalized_event,
+    }
+
+
+def extract_packet_fields_csv(row):
+    event = (row.get('event') or '').strip()
+    if event not in {'First Packet Sends', 'Last Packet ACKs'}:
+        return None
+    task_id = _task_id_from_csv_row(row)
+    timestamp = _timestamp_from_csv_row(row)
+    if task_id is None or timestamp is None:
+        return None
+    return {
+        'task_id': task_id,
+        'timestamp': timestamp,
+        'event': event,
+    }
+
 def filterRedundantData(data):
     # 初始化结果字典
     result = {}
@@ -58,37 +113,54 @@ def filterRedundantData(data):
         }
     return result
 
-def process_files_to_csv(input_folder,csv_file, output_csv, pattern="*.tr"):
-    # 获取所有匹配的文件路径
-    file_paths = glob(os.path.join(input_folder, pattern))
+def _trace_file_paths(input_folder, pattern=None):
+    if pattern is None or pattern in {'*.tr', '*.csv'}:
+        patterns = ('*.csv', '*.tr')
+    else:
+        patterns = (pattern,)
+    paths = []
+    for current_pattern in patterns:
+        paths.extend(glob(os.path.join(input_folder, current_pattern)))
+    return sorted(set(paths))
+
+
+def _read_csv_trace(file_path, extractor, destination):
+    with open(file_path, newline='') as trace_file:
+        for row in csv.DictReader(trace_file):
+            data = extractor(row)
+            if data:
+                destination.setdefault(data['task_id'], []).append(data)
+
+
+def process_files_to_csv(input_folder, csv_file, output_csv, pattern=None):
+    # Read both the new CSV traces and legacy prose .tr fixtures.
+    file_paths = _trace_file_paths(input_folder, pattern)
     task_data = {}
     packet_data = {}
-    # 遍历处理每个文件
+
     for file_path in file_paths:
         try:
             filename = os.path.basename(file_path)
 
             if "PacketTrace_node_" in filename:
-                # 读取PacketTrace文件
-                with open(file_path, 'r') as f:
-                    for line in f:
-                        data = extract_packet_fields(line)
-                        if data:
-                            task_id = data['task_id']
-                            if task_id not in packet_data:
-                                packet_data[task_id] = []
-                            packet_data[task_id].append(data)
+                if filename.endswith('.csv'):
+                    _read_csv_trace(file_path, extract_packet_fields_csv, packet_data)
+                else:
+                    with open(file_path, 'r') as trace_file:
+                        for line in trace_file:
+                            data = extract_packet_fields(line)
+                            if data:
+                                packet_data.setdefault(data['task_id'], []).append(data)
 
             elif "TaskTrace_node_" in filename:
-                # 读取TaskTrace文件           
-                with open(file_path, 'r') as f:
-                    for line in f:
-                        data = extract_task_fields(line)
-                        if data:
-                            task_id = data['task_id']
-                            if task_id not in task_data:
-                                task_data[task_id] = []
-                            task_data[task_id].append(data)
+                if filename.endswith('.csv'):
+                    _read_csv_trace(file_path, extract_task_fields_csv, task_data)
+                else:
+                    with open(file_path, 'r') as trace_file:
+                        for line in trace_file:
+                            data = extract_task_fields(line)
+                            if data:
+                                task_data.setdefault(data['task_id'], []).append(data)
     
             #else :
                 #print("不解析该文件：",filename)

@@ -1,5 +1,7 @@
 import importlib.util
 import pathlib
+import csv
+import tempfile
 import unittest
 
 
@@ -25,6 +27,65 @@ class FilterRedundantDataTest(unittest.TestCase):
 
         self.assertEqual(reduced["403"]["First Packet Sends"], 0.0)
         self.assertEqual(reduced["403"]["Last Packet ACKs"], 784.43886)
+
+
+class CsvTraceParsingTest(unittest.TestCase):
+    def test_reads_csv_traces_and_converts_ns_to_us(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runlog = root / 'runlog'
+            runlog.mkdir()
+            (runlog / 'TaskTrace_node_0.csv').write_text(
+                'time_ps,event,task_id,jetty_num,ta_ssn\n'
+                '1000000,WQE Starts,7,2,\n'
+                '5000000,WQE Completes,7,2,\n',
+                encoding='utf-8',
+            )
+            (runlog / 'PacketTrace_node_0.csv').write_text(
+                'time_ps,event,task_id,transport,src_tpn,dst_tpn,tp_msn,psn,port_id,src_node,dst_node,src_entity,dst_entity,vl,ta_ssn,out_port,payload_bytes,ta_opcode,packet_type,peer_type\n'
+                '1500000,First Packet Sends,7,TP,,,,,,,,,,,,,,,\n'
+                '6000000,Last Packet ACKs,7,TP,,,,,,,,,,,,,,,\n',
+                encoding='utf-8',
+            )
+            traffic = root / 'traffic.csv'
+            traffic.write_text('taskId,dataSize(Byte)\n7,1000\n', encoding='utf-8')
+            output = root / 'task_statistics.csv'
+
+            task_statistics.process_files_to_csv(str(runlog), str(traffic), str(output))
+
+            with output.open(newline='') as output_file:
+                row = next(csv.DictReader(output_file))
+            self.assertEqual(row['taskStartTime(us)'], '1.0')
+            self.assertEqual(row['taskCompletesTime(us)'], '5.0')
+            self.assertEqual(row['firstPacketSends(us)'], '1.5')
+            self.assertEqual(row['lastPacketACKs(us)'], '6.0')
+            self.assertEqual(row['taskThroughput(Gbps)'], '2.0')
+
+    def test_keeps_legacy_tr_parsing(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runlog = root / 'runlog'
+            runlog.mkdir()
+            (runlog / 'TaskTrace_node_0.tr').write_text(
+                '[1.000000us] WQE Starts, jettyNum: 2 taskId: 7\n'
+                '[5.000000us] WQE Completes, jettyNum: 2 taskId: 7\n',
+                encoding='utf-8',
+            )
+            (runlog / 'PacketTrace_node_0.tr').write_text(
+                '[1.500000us] First Packet Sends, taskId: 7 transport: TP\n'
+                '[6.000000us] Last Packet ACKs, taskId: 7 transport: TP\n',
+                encoding='utf-8',
+            )
+            traffic = root / 'traffic.csv'
+            traffic.write_text('taskId,dataSize(Byte)\n7,1000\n', encoding='utf-8')
+            output = root / 'task_statistics.csv'
+
+            task_statistics.process_files_to_csv(str(runlog), str(traffic), str(output))
+
+            with output.open(newline='') as output_file:
+                row = next(csv.DictReader(output_file))
+            self.assertEqual(row['taskStartTime(us)'], '1.0')
+            self.assertEqual(row['lastPacketACKs(us)'], '6.0')
 
 
 if __name__ == "__main__":
