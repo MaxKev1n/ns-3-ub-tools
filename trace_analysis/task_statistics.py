@@ -123,10 +123,14 @@ def _trace_file_paths(input_folder, pattern=None):
         patterns = ('*.csv', '*.tr')
     else:
         patterns = (pattern,)
-    paths = []
+    candidates = {}
     for current_pattern in patterns:
-        paths.extend(glob(os.path.join(input_folder, current_pattern)))
-    return sorted(set(paths))
+        for path in glob(os.path.join(input_folder, current_pattern)):
+            stem = os.path.splitext(os.path.basename(path))[0]
+            current = candidates.get(stem)
+            if current is None or path.endswith('.csv'):
+                candidates[stem] = path
+    return [candidates[stem] for stem in sorted(candidates)]
 
 
 def _read_csv_trace(file_path, extractor, destination):

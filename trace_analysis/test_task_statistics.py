@@ -106,6 +106,33 @@ class CsvTraceParsingTest(unittest.TestCase):
             self.assertEqual(row['taskStartTime(us)'], '1.0')
             self.assertEqual(row['lastPacketACKs(us)'], '6.0')
 
+    def test_prefers_csv_when_legacy_trace_has_same_basename(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runlog = root / 'runlog'
+            runlog.mkdir()
+            (runlog / 'TaskTrace_node_0.csv').write_text(
+                'time_ps,event,task_id,jetty_num,ta_ssn\n'
+                '1000000,WQE Starts,7,2,\n'
+                '5000000,WQE Completes,7,2,\n',
+                encoding='utf-8',
+            )
+            (runlog / 'TaskTrace_node_0.tr').write_text(
+                '[10.000000us] WQE Starts, jettyNum: 2 taskId: 7\n'
+                '[50.000000us] WQE Completes, jettyNum: 2 taskId: 7\n',
+                encoding='utf-8',
+            )
+            traffic = root / 'traffic.csv'
+            traffic.write_text('taskId,dataSize(Byte)\n7,1000\n', encoding='utf-8')
+            output = root / 'task_statistics.csv'
+
+            task_statistics.process_files_to_csv(str(runlog), str(traffic), str(output))
+
+            with output.open(newline='') as output_file:
+                row = next(csv.DictReader(output_file))
+            self.assertEqual(row['taskStartTime(us)'], '1.0')
+            self.assertEqual(row['taskCompletesTime(us)'], '5.0')
+
 
 if __name__ == "__main__":
     unittest.main()

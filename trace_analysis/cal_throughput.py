@@ -98,39 +98,51 @@ def parse_file_name(file_name):
     else:
         return None
 
+def _preferred_port_trace_paths(directory):
+    """Return one trace per port, preferring canonical CSV over legacy prose."""
+    candidates = {}
+    for filename in os.listdir(directory):
+        match = re.fullmatch(r'(PortTrace_node_\d+_port_\d+)\.(tr|csv)', filename)
+        if match is None:
+            continue
+        stem, suffix = match.groups()
+        current = candidates.get(stem)
+        if current is None or suffix == 'csv':
+            candidates[stem] = os.path.join(directory, filename)
+    return [candidates[stem] for stem in sorted(candidates)]
+
 def process_files(directory, output_csv):
     results = []
     typename_tx = "Tx"
     typename_rx = "Rx"
     
-    for filename in sorted(os.listdir(directory)):
-        if re.match(r'PortTrace_node_\d+_port_\d+\.(?:tr|csv)$', filename):
-            file_path = os.path.join(directory, filename)
-            node_id, port_id = parse_file_name(filename)
-            if filename.endswith('.csv'):
-                first_timestamp, last_timestamp, total_packet_size = _parse_csv_port_file(
-                    file_path, 'Port Rx', subtract_last=False
-                )
-                first_timestamp_tx, last_timestamp_tx, total_packet_size_tx = _parse_csv_port_file(
-                    file_path, 'Port Tx', subtract_last=True
-                )
+    for file_path in _preferred_port_trace_paths(directory):
+        filename = os.path.basename(file_path)
+        node_id, port_id = parse_file_name(filename)
+        if filename.endswith('.csv'):
+            first_timestamp, last_timestamp, total_packet_size = _parse_csv_port_file(
+                file_path, 'Port Rx', subtract_last=False
+            )
+            first_timestamp_tx, last_timestamp_tx, total_packet_size_tx = _parse_csv_port_file(
+                file_path, 'Port Tx', subtract_last=True
+            )
+        else:
+            first_timestamp, last_timestamp, total_packet_size = parse_file(file_path)
+            first_timestamp_tx, last_timestamp_tx, total_packet_size_tx = parse_file_tx(file_path)
+        if first_timestamp is not None and last_timestamp is not None:
+            time_diff = last_timestamp - first_timestamp
+            if time_diff > 0:
+                average_rate = round((((total_packet_size * 8) / (1000 ** 3)) / (time_diff / 1000000)), 2)
             else:
-                first_timestamp, last_timestamp, total_packet_size = parse_file(file_path)
-                first_timestamp_tx, last_timestamp_tx, total_packet_size_tx = parse_file_tx(file_path)
-            if first_timestamp is not None and last_timestamp is not None:
-                time_diff = last_timestamp - first_timestamp
-                if time_diff > 0:
-                    average_rate = round((((total_packet_size*8)/ (1000 ** 3)) / (time_diff/1000000)), 2)
-                else:
-                    average_rate = 0
-                results.append((node_id, port_id, typename_rx, first_timestamp, last_timestamp, total_packet_size, average_rate))
-            if first_timestamp_tx is not None and last_timestamp_tx is not None:
-                time_diff = last_timestamp_tx - first_timestamp_tx
-                if time_diff > 0:
-                    average_rate = round((((total_packet_size_tx*8)/ (1000 ** 3)) / (time_diff/1000000)), 2)
-                else:
-                    average_rate = 0
-                results.append((node_id, port_id, typename_tx, first_timestamp_tx, last_timestamp_tx, total_packet_size_tx, average_rate))
+                average_rate = 0
+            results.append((node_id, port_id, typename_rx, first_timestamp, last_timestamp, total_packet_size, average_rate))
+        if first_timestamp_tx is not None and last_timestamp_tx is not None:
+            time_diff = last_timestamp_tx - first_timestamp_tx
+            if time_diff > 0:
+                average_rate = round((((total_packet_size_tx * 8) / (1000 ** 3)) / (time_diff / 1000000)), 2)
+            else:
+                average_rate = 0
+            results.append((node_id, port_id, typename_tx, first_timestamp_tx, last_timestamp_tx, total_packet_size_tx, average_rate))
 
     # Sort results by nodeId and portId
     results.sort(key=lambda x: (x[0], x[1]))

@@ -37,6 +37,29 @@ class CsvPortTraceParsingTest(unittest.TestCase):
             self.assertEqual(rows[1]['TotalBytes'], '100')
             self.assertEqual(rows[1]['throughput(Gbps)'], '0.8')
 
+    def test_prefers_csv_when_legacy_trace_has_same_basename(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / 'PortTrace_node_0_port_1.csv').write_text(
+                'time_ps,event,port_id,packet_size_bytes\n'
+                '1000000,Port Rx,1,100\n'
+                '2000000,Port Rx,1,200\n',
+                encoding='utf-8',
+            )
+            (root / 'PortTrace_node_0_port_1.tr').write_text(
+                '[1us] Port Rx, port ID: 1 PacketSize: 900\n'
+                '[2us] Port Rx, port ID: 1 PacketSize: 900\n',
+                encoding='utf-8',
+            )
+            output = root / 'throughput.csv'
+
+            cal_throughput.process_files(str(root), str(output))
+
+            with output.open(newline='') as output_file:
+                rows = list(csv.DictReader(output_file))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['TotalBytes'], '200')
+
 
 if __name__ == '__main__':
     unittest.main()
