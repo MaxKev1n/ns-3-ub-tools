@@ -30,6 +30,25 @@ class FilterRedundantDataTest(unittest.TestCase):
 
 
 class CsvTraceParsingTest(unittest.TestCase):
+    def test_accepts_canonical_and_legacy_mem_task_event_casing(self):
+        for event in ('MEM Task Starts', 'Mem Task Starts'):
+            parsed = task_statistics.extract_task_fields_csv(
+                {'time_ps': '1000000', 'event': event, 'task_id': '7'}
+            )
+            self.assertEqual(parsed['event'], 'Starts')
+
+        for event in ('MEM Task Completes', 'Mem Task Completes'):
+            parsed = task_statistics.extract_task_fields_csv(
+                {'time_ps': '5000000', 'event': event, 'task_id': '7'}
+            )
+            self.assertEqual(parsed['event'], 'Completes')
+
+    def test_accepts_legacy_mem_task_prose_events(self):
+        parsed = task_statistics.extract_task_fields(
+            '[1.000000us] Mem Task Starts, taskId: 7\n'
+        )
+        self.assertEqual(parsed['event'], 'Starts')
+
     def test_reads_csv_traces_and_converts_ns_to_us(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)

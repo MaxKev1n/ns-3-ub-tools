@@ -28,13 +28,14 @@ def extract_task_fields(line):
         timestamp = match.group(1)[:-2]
         event = match.group(2)
         task_id = match.group(3)
-        if "WQE Starts" in event:
+        normalized_event = event.lower()
+        if "wqe starts" in normalized_event:
             return {'task_id': task_id, 'timestamp': timestamp, 'event': 'Starts'}
-        elif "WQE Completes" in event:
+        elif "wqe completes" in normalized_event:
             return {'task_id': task_id, 'timestamp': timestamp, 'event': 'Completes'}
-        elif "MEM Task Starts" in event:
+        elif "mem task starts" in normalized_event:
             return {'task_id': task_id, 'timestamp': timestamp, 'event': 'Starts'}
-        elif "MEM Task Completes" in event:
+        elif "mem task completes" in normalized_event:
             return {'task_id': task_id, 'timestamp': timestamp, 'event': 'Completes'}
     return None
 
@@ -51,7 +52,11 @@ def extract_packet_fields(line):
 
 def extract_task_fields_csv(row):
     event = (row.get('event') or '').strip()
-    if event not in {
+    canonical_event = {
+        'mem task starts': 'MEM Task Starts',
+        'mem task completes': 'MEM Task Completes',
+    }.get(event.casefold(), event)
+    if canonical_event not in {
         'WQE Starts',
         'WQE Completes',
         'MEM Task Starts',
@@ -62,7 +67,7 @@ def extract_task_fields_csv(row):
     timestamp = _timestamp_from_csv_row(row)
     if task_id is None or timestamp is None:
         return None
-    if event in {'WQE Starts', 'MEM Task Starts'}:
+    if canonical_event in {'WQE Starts', 'MEM Task Starts'}:
         normalized_event = 'Starts'
     else:
         normalized_event = 'Completes'
