@@ -1,4 +1,5 @@
 import importlib.util
+import gzip
 import pathlib
 import csv
 import tempfile
@@ -122,6 +123,33 @@ class CsvTraceParsingTest(unittest.TestCase):
                 '[50.000000us] WQE Completes, jettyNum: 2 taskId: 7\n',
                 encoding='utf-8',
             )
+            traffic = root / 'traffic.csv'
+            traffic.write_text('taskId,dataSize(Byte)\n7,1000\n', encoding='utf-8')
+            output = root / 'task_statistics.csv'
+
+            task_statistics.process_files_to_csv(str(runlog), str(traffic), str(output))
+
+            with output.open(newline='') as output_file:
+                row = next(csv.DictReader(output_file))
+            self.assertEqual(row['taskStartTime(us)'], '1.0')
+            self.assertEqual(row['taskCompletesTime(us)'], '5.0')
+
+    def test_reads_compressed_csv_and_prefers_it_over_compressed_legacy_trace(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runlog = root / 'runlog'
+            runlog.mkdir()
+            with gzip.open(runlog / 'TaskTrace_node_0.csv.gz', 'wt', newline='') as trace:
+                trace.write(
+                    'time_ps,event,task_id,jetty_num,ta_ssn\n'
+                    '1000000,WQE Starts,7,2,\n'
+                    '5000000,WQE Completes,7,2,\n'
+                )
+            with gzip.open(runlog / 'TaskTrace_node_0.tr.gz', 'wt', newline='') as trace:
+                trace.write(
+                    '[10.000000us] WQE Starts, jettyNum: 2 taskId: 7\n'
+                    '[50.000000us] WQE Completes, jettyNum: 2 taskId: 7\n'
+                )
             traffic = root / 'traffic.csv'
             traffic.write_text('taskId,dataSize(Byte)\n7,1000\n', encoding='utf-8')
             output = root / 'task_statistics.csv'

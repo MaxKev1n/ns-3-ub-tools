@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 import csv
+import gzip
 from glob import glob
 import re
 import sys
@@ -119,22 +120,35 @@ def filterRedundantData(data):
     return result
 
 def _trace_file_paths(input_folder, pattern=None):
-    if pattern is None or pattern in {'*.tr', '*.csv'}:
-        patterns = ('*.csv', '*.tr')
+    if pattern is None or pattern in {'*.tr', '*.csv', '*.tr.gz', '*.csv.gz'}:
+        patterns = ('*.csv', '*.csv.gz', '*.tr', '*.tr.gz')
     else:
         patterns = (pattern,)
+    priorities = {'.csv': 0, '.csv.gz': 1, '.tr': 2, '.tr.gz': 3}
     candidates = {}
     for current_pattern in patterns:
         for path in glob(os.path.join(input_folder, current_pattern)):
-            stem = os.path.splitext(os.path.basename(path))[0]
+            filename = os.path.basename(path)
+            suffix = next((item for item in priorities if filename.endswith(item)), None)
+            if suffix is None:
+                continue
+            stem = filename[: -len(suffix)]
             current = candidates.get(stem)
-            if current is None or path.endswith('.csv'):
+            current_suffix = (next((item for item in priorities if os.path.basename(current).endswith(item)), None)
+                              if current is not None else None)
+            if current is None or priorities[suffix] < priorities[current_suffix]:
                 candidates[stem] = path
     return [candidates[stem] for stem in sorted(candidates)]
 
 
+def _open_trace(file_path):
+    return gzip.open(file_path, 'rt', newline='') if file_path.endswith('.gz') else open(
+        file_path, newline=''
+    )
+
+
 def _read_csv_trace(file_path, extractor, destination):
-    with open(file_path, newline='') as trace_file:
+    with _open_trace(file_path) as trace_file:
         for row in csv.DictReader(trace_file):
             data = extractor(row)
             if data:
@@ -152,20 +166,20 @@ def process_files_to_csv(input_folder, csv_file, output_csv, pattern=None):
             filename = os.path.basename(file_path)
 
             if "PacketTrace_node_" in filename:
-                if filename.endswith('.csv'):
+                if filename.endswith(('.csv', '.csv.gz')):
                     _read_csv_trace(file_path, extract_packet_fields_csv, packet_data)
                 else:
-                    with open(file_path, 'r') as trace_file:
+                    with _open_trace(file_path) as trace_file:
                         for line in trace_file:
                             data = extract_packet_fields(line)
                             if data:
                                 packet_data.setdefault(data['task_id'], []).append(data)
 
             elif "TaskTrace_node_" in filename:
-                if filename.endswith('.csv'):
+                if filename.endswith(('.csv', '.csv.gz')):
                     _read_csv_trace(file_path, extract_task_fields_csv, task_data)
                 else:
-                    with open(file_path, 'r') as trace_file:
+                    with _open_trace(file_path) as trace_file:
                         for line in trace_file:
                             data = extract_task_fields(line)
                             if data:

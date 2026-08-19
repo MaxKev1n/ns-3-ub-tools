@@ -163,6 +163,9 @@ python3 scratch/ns-3-ub-tools/ub_tools.py trace parse \
 当前 ns-3-UB 运行会在 `runlog/` 下写入带固定表头的 CSV trace，时间列使用整数 `time_ps`。
 任务和端口解析器仍兼容旧的 `.tr` 文本 runlog，便于重放历史结果。
 
+所有 runlog CSV 类别、字段、单位、空值规则、CBFC credit 字节换算和兼容读取优先级见
+[Unified Bus trace runlog 格式说明](https://github.com/netisim-dev-group/ns-3-ub/blob/next/docs/trace-runlog-format.md)。
+
 完整的仿真启动说明见 `ns-3-ub` 仓库的
 [scratch 使用说明](https://gitcode.com/open-usim/ns-3-ub/blob/next/scratch/README.md) 。
 

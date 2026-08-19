@@ -2,6 +2,7 @@
 import os
 import re
 import csv
+import gzip
 import sys
 
 def parse_file(file_path):
@@ -66,7 +67,9 @@ def _parse_csv_port_file(file_path, event_name, subtract_last):
     first_packet_size = 0
     last_packet_size = 0
 
-    with open(file_path, newline='') as file:
+    open_trace = gzip.open if file_path.endswith('.gz') else open
+    open_args = ('rt',) if file_path.endswith('.gz') else ()
+    with open_trace(file_path, *open_args, newline='') as file:
         for row in csv.DictReader(file):
             if (row.get('event') or '').strip() != event_name:
                 continue
@@ -99,15 +102,18 @@ def parse_file_name(file_name):
         return None
 
 def _preferred_port_trace_paths(directory):
-    """Return one trace per port, preferring canonical CSV over legacy prose."""
+    """Return one trace per port in canonical format priority order."""
+    priorities = {'.csv': 0, '.csv.gz': 1, '.tr': 2, '.tr.gz': 3}
     candidates = {}
     for filename in os.listdir(directory):
-        match = re.fullmatch(r'(PortTrace_node_\d+_port_\d+)\.(tr|csv)', filename)
+        match = re.fullmatch(r'(PortTrace_node_\d+_port_\d+)(\.tr|\.csv|\.tr\.gz|\.csv\.gz)', filename)
         if match is None:
             continue
         stem, suffix = match.groups()
         current = candidates.get(stem)
-        if current is None or suffix == 'csv':
+        if current is None or priorities[suffix] < priorities[
+            next(item for item in priorities if os.path.basename(current).endswith(item))
+        ]:
             candidates[stem] = os.path.join(directory, filename)
     return [candidates[stem] for stem in sorted(candidates)]
 
@@ -119,7 +125,7 @@ def process_files(directory, output_csv):
     for file_path in _preferred_port_trace_paths(directory):
         filename = os.path.basename(file_path)
         node_id, port_id = parse_file_name(filename)
-        if filename.endswith('.csv'):
+        if filename.endswith(('.csv', '.csv.gz')):
             first_timestamp, last_timestamp, total_packet_size = _parse_csv_port_file(
                 file_path, 'Port Rx', subtract_last=False
             )

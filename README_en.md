@@ -122,6 +122,10 @@ The command writes `task_statistics.csv` and `throughput.csv`.
 Current ns-3-UB runs write fixed-header CSV traces under `runlog/` (with integer `time_ps`
 timestamps). The task and port parsers also read legacy prose `.tr` runlogs for replay.
 
+See the [Unified Bus trace runlog format](https://github.com/netisim-dev-group/ns-3-ub/blob/next/docs/trace-runlog-format.md) for all CSV
+categories, fields, units, empty-value rules, CBFC credit conversion, and compatibility
+selection order.
+
 ## Python topology interface
 
 A Python topology source should expose a no-argument `build_topology()` function:

@@ -1,4 +1,5 @@
 import csv
+import gzip
 import importlib.util
 import pathlib
 import tempfile
@@ -51,6 +52,29 @@ class CsvPortTraceParsingTest(unittest.TestCase):
                 '[2us] Port Rx, port ID: 1 PacketSize: 900\n',
                 encoding='utf-8',
             )
+            output = root / 'throughput.csv'
+
+            cal_throughput.process_files(str(root), str(output))
+
+            with output.open(newline='') as output_file:
+                rows = list(csv.DictReader(output_file))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['TotalBytes'], '200')
+
+    def test_reads_compressed_csv_when_plain_traces_are_absent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            with gzip.open(root / 'PortTrace_node_0_port_1.csv.gz', 'wt', newline='') as trace:
+                trace.write(
+                    'time_ps,event,port_id,packet_size_bytes\n'
+                    '1000000,Port Rx,1,100\n'
+                    '2000000,Port Rx,1,200\n'
+                )
+            with gzip.open(root / 'PortTrace_node_0_port_1.tr.gz', 'wt', newline='') as trace:
+                trace.write(
+                    '[1us] Port Rx, port ID: 1 PacketSize: 900\n'
+                    '[2us] Port Rx, port ID: 1 PacketSize: 900\n'
+                )
             output = root / 'throughput.csv'
 
             cal_throughput.process_files(str(root), str(output))
