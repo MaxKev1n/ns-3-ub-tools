@@ -293,14 +293,20 @@ if __name__ == "__main__":
 
     case_dir = sys.argv[1]
     input_dir = os.path.join(case_dir, "runlog")  # 输入文件夹路径
-    if len(sys.argv[2]) > 0 and sys.argv[2].lower() == 'true' :
+    if len(sys.argv) > 2 and len(sys.argv[2]) > 0 and sys.argv[2].lower() == 'true' :
         output_file = os.path.join(case_dir, "test", "task_statistics.csv")  # 输出CSV路径
     else:
         output_file = os.path.join(case_dir, "output", "task_statistics.csv")  # 输出CSV路径
     traffic_file = os.path.join(case_dir, "traffic.csv")
+    if "--traffic-file" in sys.argv:
+        idx = sys.argv.index("--traffic-file")
+        if idx + 1 >= len(sys.argv):
+            print("Usage: python3 task_statistics.py <case_dir> [true|false] [--traffic-file <path>]")
+            sys.exit(1)
+        traffic_file = sys.argv[idx + 1]
     # 创建输入文件夹（如果不存在）
     os.makedirs(input_dir, exist_ok=True)
-    if len(sys.argv[2]) > 0 and sys.argv[2].lower() == 'true' :
+    if len(sys.argv) > 2 and len(sys.argv[2]) > 0 and sys.argv[2].lower() == 'true' :
         output_dir = os.path.join(case_dir, "test")  # 输入文件夹路径
     else:
         output_dir = os.path.join(case_dir, "output")  # 输入文件夹路径

@@ -4,7 +4,7 @@ import os
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python3 parse_trace.py <case_dir> [true|false]")
+        print("Usage: python3 parse_trace.py <case_dir> [true|false] [--traffic-file <path>]")
         sys.exit(1)
 
     # 获取当前脚本所在目录的绝对路径
@@ -22,10 +22,21 @@ if __name__ == "__main__":
 
     flag_str = "True" if flag_true else "False"
 
+    # 可选参数：自定义 traffic.csv 路径
+    traffic_file = None
+    if "--traffic-file" in sys.argv:
+        idx = sys.argv.index("--traffic-file")
+        if idx + 1 >= len(sys.argv):
+            print("Usage: python3 parse_trace.py <case_dir> [true|false] [--traffic-file <path>]")
+            sys.exit(1)
+        traffic_file = sys.argv[idx + 1]
+
     # 使用当前解释器调用子脚本，避免环境不一致
     py = sys.executable or "python3"
-    cmd1 = f"\"{py}\" \"{task_stats_script}\" {sys.argv[1]} {flag_str}"
-    cmd2 = f"\"{py}\" \"{cal_throughput_script}\" {sys.argv[1]} {flag_str}"
+    cmd1 = f"\"{py}\" \"{task_stats_script}\" \"{sys.argv[1]}\" {flag_str}"
+    if traffic_file:
+        cmd1 += f" --traffic-file \"{traffic_file}\""
+    cmd2 = f"\"{py}\" \"{cal_throughput_script}\" \"{sys.argv[1]}\" {flag_str}"
 
     os.system(cmd1)
     os.system(cmd2)
